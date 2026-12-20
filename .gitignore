@@ -1,0 +1,6 @@
+/target/
+/arch-setup
+/page*.ppm
+__pycache__/
+*.pyc
+/payload.zst

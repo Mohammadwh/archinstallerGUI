@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+[[ $EUID == 0 && -d /run/archiso && $(uname -m) == x86_64 ]] || { echo 'Boot an official Arch x86_64 live ISO first.'; exit 1; }
+case ${1:---preview} in --preview|--install) mode=${1:---preview};; *) echo 'Use --preview or --install'; exit 2;; esac
+source_dir=$(dirname "$(realpath "$0")")
+work=$(mktemp -d /run/archsetup.XXXXXX)
+mount -t tmpfs -o size=512M,nodev,nosuid,mode=700 tmpfs "$work" || { rmdir "$work"; exit 1; }
+cleanup(){
+    cd /
+    stty sane </dev/tty 2>/dev/null || :
+    umount "$work" && rmdir "$work"
+}
+trap cleanup EXIT
+cd "$work"
+cp "$source_dir"/{arch-setup,engine.py} .
+chmod 700 arch-setup
+mkdir cache runtime db
+if ! command -v python3 >/dev/null; then echo 'Python 3 required on the live image.'; exit 1; fi
+if ldd ./arch-setup | grep 'not found' || [[ ! -d /usr/share/X11/xkb || ! -d /usr/share/fonts/TTF ]]; then
+    echo 'Fetching input and font libraries into temporary memory…'
+    cp -a /var/lib/pacman/local db/
+    pacman -Syw --needed --noconfirm --dbpath "$work/db" --cachedir "$work/cache" --logfile "$work/pacman.log" libinput libxkbcommon xkeyboard-config fontconfig ttf-dejavu
+    shopt -s nullglob
+    for pkg in cache/*.pkg.tar.zst; do
+        bsdtar -xf "$pkg" -C runtime --exclude .PKGINFO --exclude .MTREE --exclude .BUILDINFO
+    done
+fi
+export LD_LIBRARY_PATH="$work/runtime/usr/lib"
+if [[ -d runtime/usr/share/X11/xkb ]]; then export XKB_CONFIG_ROOT="$work/runtime/usr/share/X11/xkb"; fi
+cat > fonts.conf <<EOF
+<fontconfig><dir>/usr/share/fonts</dir><dir>$work/runtime/usr/share/fonts</dir><cachedir>$work/fonts</cachedir><alias><family>sans-serif</family><prefer><family>DejaVu Sans</family></prefer></alias></fontconfig>
+EOF
+export FONTCONFIG_FILE="$work/fonts.conf"
+if ldd ./arch-setup | grep 'not found'; then echo 'Missing library. Use a recent Arch ISO.'; exit 1; fi
+ulimit -c 0
+export SLINT_BACKEND=linuxkms-software
+./arch-setup "$mode"
