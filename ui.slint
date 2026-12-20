@@ -202,7 +202,7 @@ export component Setup inherits Window {
                 }
                 HorizontalLayout {spacing: 16px;
                     Card {picture: @image-url("assets/hypr.png"); title: "Hyprland"; chosen: root.desktop == 2; tapped => {root.desktop=2;} }
-                    Card {preserve-ratio: true; picture: @image-url("assets/luma.png"); title: "LUMA  ·  build from GitHub"; chosen: root.desktop == 3; tapped => {root.desktop=3;} }
+                    Card {preserve-ratio: true; picture: @image-url("assets/luma.png"); title: "LUMA  ·  GitHub release"; chosen: root.desktop == 3; tapped => {root.desktop=3;} }
                 }
                 Action { title: "No desktop (CLI only)"; primary: root.desktop == 4; tapped => {root.desktop=4;} }
             }

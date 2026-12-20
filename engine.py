@@ -22,7 +22,7 @@ DESKTOP = [
         "hyprland kitty dolphin wofi waybar xdg-desktop-portal-hyprland sddm",
         "sddm",
     ),
-    ("LUMA (build latest main from GitHub)", "git sddm", "sddm"),
+    ("LUMA (latest GitHub release or source)", "git sddm", "sddm"),
     ("Console", "", ""),
 ]
 APPS = "git code docker vlc blender gimp krita libreoffice-fresh thunderbird obs-studio telegram-desktop flatpak".split()
@@ -669,7 +669,138 @@ def unpack_luma(archive, directory):
     return root, deps
 
 
+LUMA_REPO = "Mohammadwh/luma-engine"
+LUMA_LATEST = f"https://api.github.com/repos/{LUMA_REPO}/releases/latest"
+
+
+def release_asset(release):
+    if release.get("draft") or release.get("prerelease"):
+        return None
+    tag = release.get("tag_name", "")
+    assets = [
+        a
+        for a in release.get("assets", [])
+        if re.fullmatch(
+            r"luma-[0-9]+(?:\.[0-9]+)+-arch-x86_64\.tar\.zst", a.get("name", "")
+        )
+        and a.get("state") == "uploaded"
+    ]
+    if not assets:
+        return None
+    check(
+        len(assets) == 1 and re.fullmatch(r"[A-Za-z0-9._-]+", tag),
+        "Ambiguous LUMA release",
+    )
+    a = assets[0]
+    url = f"https://github.com/{LUMA_REPO}/releases/download/{tag}/{a['name']}"
+    check(a.get("browser_download_url") == url, "Unexpected LUMA release URL")
+    check(
+        re.fullmatch("sha256:[a-f0-9]{64}", a.get("digest") or ""),
+        "Missing LUMA release SHA256",
+    )
+    check(0 < a["size"] <= 256 * 1024**2, "Invalid LUMA release size")
+    return a
+
+
+def unpack_binary(archive, directory, asset):
+    import hashlib, tarfile
+
+    check(archive.stat().st_size == asset["size"], "LUMA release size mismatch")
+    with archive.open("rb") as f:
+        check(
+            "sha256:" + hashlib.file_digest(f, "sha256").hexdigest() == asset["digest"],
+            "LUMA SHA256 mismatch. No partitions changed.",
+        )
+    name = asset["name"].removesuffix(".tar.zst")
+    root = directory / name
+    total = 0
+    with sp.Popen(["zstd", "-dc", str(archive)], stdout=sp.PIPE) as proc:
+        with tarfile.open(fileobj=proc.stdout, mode="r|") as src:
+            for m in src:
+                total += m.size
+                check(
+                    total <= 512 * 1024**2
+                    and (m.isfile() or m.isdir())
+                    and m.name.split("/")[0] == name
+                    and ".." not in m.name.split("/")
+                    and "\\" not in m.name,
+                    "Unexpected LUMA binary archive entry",
+                )
+                src.extract(m, directory, filter="data")
+        proc.stdout.read(65536)
+        proc.stdout.close()
+        check(proc.wait() == 0, "Invalid compressed LUMA release")
+    for file in (
+        "stage/bin/luma-compositor",
+        "stage/bin/luma-desktop",
+        "stage/bin/luma-file-chooser",
+        "stage/bin/luma-cast.so",
+        "scripts/install-session.sh",
+        "scripts/install-file-portal.sh",
+        "scripts/install-gtk-layout.sh",
+        "desktop/luma.desktop",
+        "runtime.txt",
+    ):
+        check((root / file).is_file(), "Incomplete LUMA release: " + file)
+    deps = (root / "runtime.txt").read_text().split()
+    check(
+        deps and all(re.fullmatch(r"[a-z0-9][a-z0-9@+._-]*", d) for d in deps),
+        "Invalid LUMA runtime packages",
+    )
+    return root, deps
+
+
 def fetch_luma(directory, run):
+    curl = [
+        "curl",
+        "-fsSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--retry",
+        "2",
+        "--connect-timeout",
+        "12",
+    ]
+    try:
+        release = json.loads(
+            out(*curl, "--max-time", "45", "-H", "Cache-Control: no-cache", LUMA_LATEST)
+        )
+        asset = release_asset(release)
+        if asset:
+            report(
+                4,
+                "Downloading prebuilt LUMA "
+                + release["tag_name"]
+                + " for Arch x86_64…",
+            )
+            archive = directory / "luma.tar.zst"
+            result = sp.run(
+                [
+                    *curl,
+                    "--max-time",
+                    "900",
+                    "--max-filesize",
+                    str(asset["size"]),
+                    "-o",
+                    str(archive),
+                    asset["browser_download_url"],
+                ]
+            )
+            if result.returncode == 0:
+                bundle = unpack_binary(archive, directory, asset)
+                archive.unlink()
+                report("log", "Verified LUMA " + release["tag_name"] + " SHA256")
+                return bundle
+            archive.unlink(missing_ok=True)
+    except (sp.CalledProcessError, json.JSONDecodeError):
+        pass
+    report(4, "Stable LUMA binary unavailable. Building from main instead…")
+    return fetch_luma_source(directory, run)
+
+
+def fetch_luma_source(directory, run):
     archive = directory / "luma.tar.gz"
     run(
         "curl",
@@ -707,38 +838,59 @@ def install_luma(source, user, ch):
                 d.chmod(0o755)
         (folder / "src").chmod(0o755)
         work = base + "/work"
-        ch("install", "-d", "-m", "700", "-o", user, work)
-        report(78, "Compiling LUMA Desktop and compositor, running tests…")
-        ch(
-            "runuser",
-            "-u",
-            user,
-            "--",
-            "env",
-            "-i",
-            "PATH=/usr/bin",
-            "HOME=" + work,
-            "USER=" + user,
-            "LOGNAME=" + user,
-            "LANG=C.UTF-8",
-            "XDG_RUNTIME_DIR=" + work + "/runtime",
-            "LUMA_BUILD_DIR=" + work + "/build",
-            "LUMA_JOBS=2",
-            "bash",
-            "-euc",
-            """
-cd "$1/src"
-mkdir -m 700 "$XDG_RUNTIME_DIR"
-python scripts/test-login-theme.py
-bash scripts/build-session.sh
+        if (source / "stage").is_dir() and source.name.endswith("-arch-x86_64"):
+            stage = base + "/src/stage"
+            report(78, "Checking prebuilt LUMA runtime libraries…")
+            ch(
+                "runuser",
+                "-u",
+                user,
+                "--",
+                "bash",
+                "-euc",
+                """
 for app in luma-desktop luma-compositor luma-file-chooser luma-cast.so; do
-    libs=$(ldd "$LUMA_BUILD_DIR/stage/bin/$app")
+    libs=$(ldd "$1/bin/$app")
     if grep -q 'not found' <<< "$libs"; then echo "$libs"; exit 1; fi
 done
 """,
-            "luma-build",
-            base,
-        )
+                "luma-runtime",
+                stage,
+            )
+        else:
+            stage = work + "/build/stage"
+            ch("install", "-d", "-m", "700", "-o", user, work)
+            report(78, "Compiling LUMA Desktop and compositor, running tests…")
+            ch(
+                "runuser",
+                "-u",
+                user,
+                "--",
+                "env",
+                "-i",
+                "PATH=/usr/bin",
+                "HOME=" + work,
+                "USER=" + user,
+                "LOGNAME=" + user,
+                "LANG=C.UTF-8",
+                "XDG_RUNTIME_DIR=" + work + "/runtime",
+                "LUMA_BUILD_DIR=" + work + "/build",
+                "LUMA_JOBS=2",
+                "bash",
+                "-euc",
+                """
+    cd "$1/src"
+    mkdir -m 700 "$XDG_RUNTIME_DIR"
+    python scripts/test-login-theme.py
+    bash scripts/build-session.sh
+    for app in luma-desktop luma-compositor luma-file-chooser luma-cast.so; do
+        libs=$(ldd "$LUMA_BUILD_DIR/stage/bin/$app")
+        if grep -q 'not found' <<< "$libs"; then echo "$libs"; exit 1; fi
+    done
+    """,
+                "luma-build",
+                base,
+            )
         report(86, "Installing LUMA Wayland session and configuring SDDM…")
         ch(
             "env",
@@ -747,7 +899,7 @@ done
             "HOME=/root",
             "bash",
             base + "/src/scripts/install-session.sh",
-            work + "/build/stage",
+            stage,
         )
         entry = (source / "desktop/luma.desktop").read_bytes()
         check(
@@ -981,7 +1133,7 @@ def install(p):
             f.chmod(mode)
 
         if p["desktop"] == 3:
-            report(4, "Downloading latest LUMA main from GitHub before disk changes…")
+            report(4, "Checking the latest stable LUMA release on GitHub…")
             luma_source, deps = fetch_luma(Path(tmp), run)
             packages = list(dict.fromkeys(packages + deps))
         report(5, "Checking repository packages before writing to disk…")

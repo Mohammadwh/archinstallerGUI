@@ -28,7 +28,7 @@ For a simulation only, append `--preview` to the launch command. If you already 
 To verify before launching, run only the download part of the command above (up to `&&`), then run the following line. The explicit `--install` flag remains optional.
 
 ```bash
-echo '1fda716f1dfae1caaf27c9dfdc3aa7baa51c01a4db4af69a1c23efbd43982f7e  /run/a' | sha256sum -c - && bash /run/a --install
+echo '03f79e603009e2f408c9fcc2166d3118516164057a3ea17da081c3628b712599  /run/a' | sha256sum -c - && bash /run/a --install
 ```
 
 ## Retry package downloads
@@ -59,7 +59,7 @@ In **Blank disk**, confirm the full path and select **Erase & install**. In **Fr
 
 ## What you can install
 
-- **Desktop** — KDE Plasma, GNOME, Hyprland or a console-only system. Select LUMA to build and install it automatically.
+- **Desktop** — KDE Plasma, GNOME, Hyprland or a console-only system. LUMA prefers the latest stable binary release.
 - **Storage** — Use ext4, Btrfs or XFS. Set a root size and allocate the rest to /home, or encrypt root with LUKS2 and a separate passphrase. Boot stays unencrypted. Use ZRAM or no swap with encryption.
 - **Boot** — Auto picks GRUB on BIOS and systemd-boot on UEFI. GRUB is also available on UEFI.
 - **Free space** — Experimental. On UEFI, append to at least 10 GiB of trailing unallocated space on an idle, sequential GPT disk. Adds a separate ESP and firmware entry. No resizing, arbitrary partition editing or automatic Windows menu integration. Use only a disposable VM.
@@ -70,9 +70,9 @@ In **Blank disk**, confirm the full path and select **Erase & install**. In **Fr
 
 ## Install LUMA from GitHub
 
-Choose **LUMA** on the Desktop page. After confirmation, Arch Setup downloads the current [luma-engine main branch](https://github.com/Mohammadwh/luma-engine/tree/main) and checks its Arch package list before partitioning. Preview skips the download. No local checkout is required.
+Choose **LUMA** to install the [latest stable GitHub release](https://github.com/Mohammadwh/luma-engine/releases/latest). Before partitioning, Setup queries GitHub's `releases/latest` endpoint, downloads the uploaded `luma-<version>-arch-x86_64.tar.zst` asset and verifies its size and SHA256 against GitHub metadata. The binary path uses the bundled runtime list and skips Qt and Rust builds. Preview is offline for LUMA.
 
-Keep the VM online throughout installation. The installer builds the Qt desktop and Rust compositor as the new user, runs upstream tests, installs the Wayland session and enables SDDM. After reboot, select **Luma (Eclipse)** at sign-in.
+If the release API, compatible asset or download is unavailable, Setup automatically fetches [main](https://github.com/Mohammadwh/luma-engine/tree/main) and builds it as the new user. An integrity error stops installation before disk changes. Keep the VM online. After reboot select **Luma (Eclipse)** or **Luma (Software)** in SDDM. This selection occurs at installation time and does not update an existing desktop.
 
 The 10 GiB minimum applies to disk selection. Use a larger test disk (64 GiB recommended) for LUMA dependencies and temporary build files. A build failure can occur after partitioning. Check `/run/arch-setup-install.log` on the live ISO before rebooting.
 

@@ -227,6 +227,103 @@ class Tests(unittest.TestCase):
         self.assertIn("100|", output)
         self.assertNotIn("dummy-pass", output)
 
+    def release_info(self, version="7.15.9"):
+        name = f"luma-{version}-arch-x86_64.tar.zst"
+        return dict(
+            tag_name="v" + version,
+            assets=[
+                dict(
+                    name=name,
+                    state="uploaded",
+                    size=3,
+                    digest="sha256:" + "a" * 64,
+                    browser_download_url=f"https://github.com/{e.LUMA_REPO}/releases/download/v{version}/{name}",
+                )
+            ],
+        )
+
+    def test_latest_is_dynamic(self):
+        for version in ("1.2.3", "2.0.0"):
+            with patch.object(
+                e, "out", return_value=json.dumps(self.release_info(version))
+            ) as out, patch.object(
+                e.sp, "run", return_value=subprocess.CompletedProcess([], 0)
+            ) as run, patch.object(
+                e, "unpack_binary", return_value="binary"
+            ), patch.object(
+                e, "report"
+            ), patch.object(
+                pathlib.Path, "unlink"
+            ):
+                self.assertEqual(e.fetch_luma(pathlib.Path("/tmp"), None), "binary")
+                self.assertEqual(out.call_args.args[-1], e.LUMA_LATEST)
+                self.assertIn(
+                    self.release_info(version)["assets"][0]["browser_download_url"],
+                    run.call_args.args[0],
+                )
+
+    def test_unavailable_binary(self):
+        for release in [
+            dict(assets=[]),
+            dict(draft=True),
+            dict(prerelease=True),
+            self.release_info(),
+        ]:
+            with patch.object(e, "out", return_value=json.dumps(release)), patch.object(
+                e, "report"
+            ), patch.object(
+                e.sp, "run", return_value=subprocess.CompletedProcess([], 22)
+            ), patch.object(
+                e, "fetch_luma_source", return_value="source"
+            ):
+                with tempfile.TemporaryDirectory() as d:
+                    self.assertEqual(e.fetch_luma(pathlib.Path(d), None), "source")
+
+    def test_integrity_failure_never_falls_back(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(
+            e, "out", return_value=json.dumps(self.release_info())
+        ), patch.object(e, "report"), patch.object(
+            e.sp, "run", return_value=subprocess.CompletedProcess([], 0)
+        ), patch.object(
+            e, "fetch_luma_source"
+        ) as fallback:
+            (pathlib.Path(d) / "luma.tar.zst").write_bytes(b"bad")
+            with self.assertRaisesRegex(ValueError, "SHA256"):
+                e.fetch_luma(pathlib.Path(d), None)
+            fallback.assert_not_called()
+
+    def test_unpack_release(self):
+        import tarfile, hashlib, io
+
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            a = self.release_info()["assets"][0]
+            prefix = a["name"][:-8]
+            with tarfile.open(root / "stage.tar", "w") as tar:
+                for name in [
+                    "stage/bin/luma-desktop",
+                    "stage/bin/luma-compositor",
+                    "stage/bin/luma-cast.so",
+                    "stage/bin/luma-file-chooser",
+                    "desktop/luma.desktop",
+                    "scripts/install-session.sh",
+                    "scripts/install-gtk-layout.sh",
+                    "scripts/install-file-portal.sh",
+                    "runtime.txt",
+                ]:
+                    f = tarfile.TarInfo(prefix + "/" + name)
+                    f.size = 4
+                    tar.addfile(f, io.BytesIO(b"sddm"))
+            file = root / a["name"]
+            subprocess.run(
+                ["zstd", "-q", str(root / "stage.tar"), "-o", str(file)], check=True
+            )
+            a.update(
+                size=file.stat().st_size,
+                digest="sha256:" + hashlib.sha256(file.read_bytes()).hexdigest(),
+            )
+            self.assertEqual(e.unpack_binary(file, root, a), (root / prefix, ["sddm"]))
+
     def test_luma_plan_offline(self):
         with patch.object(e, "fetch_luma") as fetch:
             summary, packages, dm = e.plan(config(desktop=3))
@@ -235,7 +332,8 @@ class Tests(unittest.TestCase):
             self.assertEqual(dm, "sddm")
             fetch.assert_not_called()
 
-    def test_luma_download_failure_before_partitioning(self):
+    @patch.object(e, "out", return_value='{"assets":[]}')
+    def test_luma_download_failure_before_partitioning(self, _out):
         with tempfile.TemporaryDirectory() as tmp, patch.object(
             e, "guard"
         ), patch.object(e, "online", return_value=True), patch.object(
@@ -265,11 +363,16 @@ class Tests(unittest.TestCase):
                 e.unpack_luma(archive, directory)
             self.assertFalse((directory / "escape").exists())
 
-    def test_luma_install_session(self):
+    def test_binary_install(self):
+        self.test_luma_install_session(True)
+
+    def test_luma_install_session(self, binary=False):
         with tempfile.TemporaryDirectory() as tmp, patch.object(
             e, "TARGET", pathlib.Path(tmp)
         ), patch.object(e, "report"):
-            src = e.TARGET / "source"
+            src = e.TARGET / ("luma-1.2.3-arch-x86_64" if binary else "source")
+            if binary:
+                (src / "stage").mkdir(parents=True)
             (src / "desktop").mkdir(parents=True)
             (e.TARGET / "var/tmp").mkdir(parents=True)
             entry = src / "desktop/luma.desktop"
@@ -282,7 +385,9 @@ class Tests(unittest.TestCase):
                 if args[0] == "runuser":
                     self.assertEqual(args[2], "alex")
                     script = args[args.index("-euc") + 1]
-                    self.assertIn("bash scripts/build-session.sh", script)
+                    self.assertEqual(
+                        "bash scripts/build-session.sh" in script, not binary
+                    )
                     subprocess.run(["bash", "-n"], input=script, text=True, check=True)
                 if args[0] == "env":
                     self.assertTrue(args[-2].endswith("/scripts/install-session.sh"))
@@ -295,7 +400,8 @@ class Tests(unittest.TestCase):
 
             e.install_luma(src, "alex", ch)
             self.assertEqual(
-                [x[0] for x in calls], ["install", "runuser", "env", "systemctl"]
+                [x[0] for x in calls],
+                ([] if binary else ["install"]) + ["runuser", "env", "systemctl"],
             )
             self.assertFalse(list((e.TARGET / "var/tmp").iterdir()))
             with self.assertRaisesRegex(RuntimeError, "compile"):
