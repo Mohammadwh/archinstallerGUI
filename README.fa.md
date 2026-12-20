@@ -39,7 +39,7 @@ curl -fL https://raw.githubusercontent.com/Mohammadwh/archinstallerGUI/main/setu
 </div>
 
 ```bash
-echo '51d0196ebcb5fa628e5be135d258cb53c93b78217f65e6d64f612255f7d2a340  /run/a' | sha256sum -c - && bash /run/a --install
+echo '23a0416533bd7d71f9ca86c4066c8d8414038e65b889b080576aad9b700d817b  /run/a' | sha256sum -c - && bash /run/a --install
 ```
 
 <div dir="rtl">

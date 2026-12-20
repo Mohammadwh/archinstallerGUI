@@ -20,7 +20,15 @@ if ! command -v python3 >/dev/null; then echo 'Python 3 required on the live ima
 if ldd ./arch-setup | grep 'not found' || [[ ! -d /usr/share/X11/xkb || ! -d /usr/share/fonts/TTF ]]; then
     echo 'Fetching input and font libraries into temporary memory…'
     cp -a /var/lib/pacman/local db/
-    pacman -Syw --needed --noconfirm --dbpath "$work/db" --cachedir "$work/cache" --logfile "$work/pacman.log" libinput libxkbcommon xkeyboard-config fontconfig ttf-dejavu
+    # Pacman drops privileges for downloads. Its private download-* directories
+    # must be reachable through the tmpfs and both staging paths.
+    mkdir db/sync
+    chmod 0711 "$work" db db/sync cache
+    (
+        umask 022
+        pacman -Syw --needed --noconfirm --dbpath "$work/db" --cachedir "$work/cache" --logfile "$work/pacman.log" libinput libxkbcommon xkeyboard-config fontconfig ttf-dejavu
+    )
+    chmod 0700 "$work" db db/sync cache
     shopt -s nullglob
     for pkg in cache/*.pkg.tar.zst; do
         bsdtar -xf "$pkg" -C runtime --exclude .PKGINFO --exclude .MTREE --exclude .BUILDINFO
