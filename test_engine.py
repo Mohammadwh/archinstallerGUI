@@ -25,6 +25,74 @@ def config(**kw):
 
 
 class Tests(unittest.TestCase):
+    def test_browser_plans(self):
+        for name in ("Zen", "Helium"):
+            summary, packages, _ = e.plan(config(browser=name))
+            self.assertIn(name + " (AppImage", summary)
+            self.assertIn("fuse2", packages)
+            self.assertNotIn(name.lower(), packages)
+        with self.assertRaises(ValueError):
+            e.plan(config(browser="unknown"))
+
+    def test_browser_asset_validation(self):
+        for name, file in (
+            ("Zen", "zen-x86_64.AppImage"),
+            ("Helium", "helium-1.0-x86_64.AppImage"),
+        ):
+            repo = e.BROWSERS[name][0]
+            url = f"https://github.com/{repo}/releases/download/v1/{file}"
+            asset = dict(
+                name=file,
+                size=1024,
+                digest="sha256:" + "a" * 64,
+                browser_download_url=url,
+            )
+            release = dict(tag_name="v1", assets=[asset])
+            self.assertEqual(e.appimage_asset(name, release)[0], url)
+            for change in (
+                dict(name="arm64.AppImage"),
+                dict(digest=None),
+                dict(browser_download_url="https://example.org/file"),
+            ):
+                with self.assertRaises(ValueError):
+                    e.appimage_asset(name, dict(release, assets=[asset | change]))
+
+    def test_browser_download_failure_stops_install(self):
+        with patch.object(e, "guard"), patch.object(
+            e.shutil, "which", return_value=True
+        ), patch.object(e, "online", return_value=True), patch.object(
+            e, "report"
+        ), patch.object(
+            e, "LOG", e.os.devnull
+        ), patch.object(
+            e, "fetch_browser", side_effect=ValueError("digest failed")
+        ), patch.object(
+            e.sp, "run"
+        ) as run:
+            with self.assertRaisesRegex(ValueError, "digest failed"):
+                e.install(config(browser="Zen"))
+            run.assert_not_called()
+
+    def test_browser_menu(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(
+            e, "TARGET", pathlib.Path(d)
+        ):
+            src = e.TARGET / "example"
+            src.write_bytes(b"sample")
+            for name in e.BROWSERS:
+                e.add_browser(name, src)
+                self.assertEqual(
+                    (e.TARGET / "usr/local/bin" / name.lower()).read_bytes(), b"sample"
+                )
+                entry = (
+                    e.TARGET
+                    / "usr/share/applications"
+                    / f"archsetup-{name.lower()}.desktop"
+                )
+                self.assertIn(
+                    "Exec=/usr/local/bin/" + name.lower() + " %U", entry.read_text()
+                )
+
     def test_all(self):
         for desktop in range(5):
             for kernel in ["linux", "linux-lts", "linux-zen", "linux-hardened"]:

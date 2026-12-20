@@ -204,7 +204,7 @@ export component Setup inherits Window {
             }
             if root.page == 4: VerticalLayout {spacing: 10px;
                 HorizontalLayout {spacing: 10px;
-                    VerticalLayout {Label {text: "Browser";} ComboBox {model: ["None","Firefox","Chromium","Vivaldi","Falkon"]; current-value <=> root.browser;}}
+                    VerticalLayout {Label {text: root.browser == "Zen" || root.browser == "Helium" ? "Browser  ·  AppImage" : "Browser";} ComboBox {model: ["None","Firefox","Chromium","Vivaldi","Falkon","Zen","Helium"]; current-value <=> root.browser;}}
                     VerticalLayout {Label {text: "Add a software profile";} ComboBox {model: ["Custom","Developer","Office","Creator","Gaming"]; current-value <=> root.profile;}}
                 }
                 Rectangle { vertical-stretch: 1; max-height: 234px;

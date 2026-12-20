@@ -26,7 +26,7 @@ curl -fL https://raw.githubusercontent.com/Mohammadwh/archinstallerGUI/main/setu
 Exit Preview. In the same live session, verify the downloaded file and open installation mode.
 
 ```bash
-echo 'c75c5e6363f88f26b4a824eb80d7f463994ca89925e63d1bf2ac967e1fb55c54  /run/a' | sha256sum -c - && bash /run/a --install
+echo 'c9b7a6df0b2ffd3e48b05a4feb5481b229cfb786ba515714efd344876ec4c0cf  /run/a' | sha256sum -c - && bash /run/a --install
 ```
 
 In **Blank disk**, confirm the full path and select **Erase & install**. In **Free space**, type `ADD` followed by a space and the disk path, then select **Add & install**. Both modes write to the partition table. There is no rollback.
@@ -41,6 +41,7 @@ In **Blank disk**, confirm the full path and select **Erase & install**. In **Fr
 - **Free space** — Experimental. On UEFI, append to at least 32 GiB of trailing unallocated space on an idle, sequential GPT disk. Adds a separate ESP and firmware entry. No resizing, arbitrary partition editing or automatic Windows menu integration. Use only a disposable VM.
 - **Input** — The launcher checks the XKB keymap before the UI opens. Look for `Keyboard map ready (evdev / us)`.
 - **Options** — Choose a shell, graphics packages, software profile, Bluetooth, SSH, firewall and VMware tools. NVIDIA open requires compatible hardware.
+- **Browsers** — Firefox, Chromium, Vivaldi, Falkon, Zen and Helium. Zen and Helium use the upstream x86_64 AppImage. Installation checks the size and SHA256 against GitHub release metadata before partitioning. They appear in the application menu and are not updated by pacman. Preview skips browser downloads.
 - **Software** — Choose a browser, select apps or enter package names from the official Arch repositories.
 
 <details>

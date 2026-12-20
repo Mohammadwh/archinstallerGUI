@@ -305,6 +305,108 @@ def options(p):
     return packages
 
 
+BROWSERS = {
+    "Zen": ("zen-browser/desktop", r"zen-x86_64\.AppImage"),
+    "Helium": ("imputnet/helium-linux", r"helium-[0-9.]+-x86_64\.AppImage"),
+}
+
+
+def appimage_asset(name, release):
+    repo, pattern = BROWSERS[name]
+    matches = [a for a in release["assets"] if re.fullmatch(pattern, a["name"])]
+    check(len(matches) == 1, f"No unique x86_64 AppImage for {name}")
+    asset = matches[0]
+    tag = release["tag_name"]
+    check(re.fullmatch(r"[a-zA-Z0-9._-]+", tag), "Unexpected release tag")
+    url = f"https://github.com/{repo}/releases/download/{tag}/{asset['name']}"
+    check(asset["browser_download_url"] == url, "Unexpected browser URL")
+    check(
+        re.fullmatch(r"sha256:[a-f0-9]{64}", asset.get("digest") or ""),
+        "Missing browser SHA256",
+    )
+    check(0 < asset["size"] <= 450 * 1024**2, "Invalid AppImage size")
+    return url, asset["size"], asset["digest"][7:]
+
+
+def fetch_browser(name, destination):
+    import hashlib
+
+    repo = BROWSERS[name][0]
+    curl = [
+        "curl",
+        "-fsSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--retry",
+        "2",
+        "--connect-timeout",
+        "20",
+    ]
+    try:
+        release = json.loads(
+            out(
+                *curl,
+                "--max-time",
+                "60",
+                f"https://api.github.com/repos/{repo}/releases/latest",
+            )
+        )
+        url, size, digest = appimage_asset(name, release)
+        check(
+            shutil.disk_usage(destination.parent).free > size + 16 * 1024**2,
+            "Insufficient temporary space for " + name,
+        )
+        sp.run(
+            [
+                *curl,
+                "--max-time",
+                "900",
+                "--max-filesize",
+                str(size),
+                "-o",
+                str(destination),
+                url,
+            ],
+            check=True,
+        )
+    except (sp.CalledProcessError, KeyError, json.JSONDecodeError, OSError) as exc:
+        raise ValueError(
+            f"{name} download failed. Check GitHub access. No partitions changed."
+        ) from exc
+    check(destination.stat().st_size == size, "Browser file size mismatch")
+    with destination.open("rb") as f:
+        check(
+            hashlib.file_digest(f, "sha256").hexdigest() == digest,
+            f"{name} SHA256 mismatch. No partitions changed.",
+        )
+
+
+def add_browser(name, source):
+    command = name.lower()
+    bindir = TARGET / "usr/local/bin"
+    apps = TARGET / "usr/share/applications"
+    for d in (bindir, apps):
+        d.mkdir(parents=True, exist_ok=True)
+        d.chmod(0o755)
+    dest = bindir / command
+    with source.open("rb") as inp, dest.open("xb") as output:
+        shutil.copyfileobj(inp, output)
+    dest.chmod(0o755)
+    entry = apps / f"archsetup-{command}.desktop"
+    entry.write_text(f"""[Desktop Entry]
+Type=Application
+Name={name} Browser
+Exec=/usr/local/bin/{command} %U
+Icon=web-browser
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
+""")
+    entry.chmod(0o644)
+
+
 def plan(p):
     check(
         p["kernel"] in ("linux", "linux-lts", "linux-zen", "linux-hardened"),
@@ -351,7 +453,7 @@ def plan(p):
         "Use 10–256 characters without colons or control characters.",
     )
     check(
-        p["browser"] in ("None", "Firefox", "Chromium", "Vivaldi", "Falkon"),
+        p["browser"] in ("None", "Firefox", "Chromium", "Vivaldi", "Falkon", *BROWSERS),
         "Invalid browser",
     )
     check(len(p["label"].split()) >= 4, "Select a valid disk")
@@ -364,7 +466,12 @@ def plan(p):
         "Use official package names separated by spaces.",
     )
     apps = [a for a, b in zip(APPS, p["apps"]) if b] + extras
-    if p["browser"] != "None":
+    browser = p["browser"]
+    if browser in BROWSERS:
+        apps.extend(
+            "fuse2 gtk3 nss alsa-lib libxss libxtst libnotify libpulse libxcomposite libxdamage libxrandr libxkbcommon mesa dbus-glib".split()
+        )
+    elif browser != "None":
         apps.append(p["browser"].lower())
     packages = [
         "base",
@@ -389,10 +496,11 @@ def plan(p):
         packages += ["grub", "e2fsprogs"]
     services = ", ".join([key for key in SERVICES if p.get(key)]) or "defaults"
     display = re.sub(r"GPT[+]\d+@\d+#[0-9a-f]{16}", "free", p["label"])
+    browser_label = browser + (" (AppImage from GitHub)" if browser in BROWSERS else "")
     summary = (
         f"{display}\n{description}\n\n"
         f"{p['user']}@{p['host']}     •     {p['zone']}     •     {p['locale']}     •     {p['keyboard']}\n"
-        f"{title}     •     {p['kernel']}    •    {services}\n\nPackages\n"
+        f"{title}     •     {p['kernel']}    •    {services}\nBrowser   /   {browser_label}\n\nPackages\n"
         + ", ".join(dict.fromkeys(packages + pkgs.split() + apps))
     )
     return summary, list(dict.fromkeys(packages + pkgs.split() + apps)), dm
@@ -475,7 +583,16 @@ def install(p):
     ]:
         check(shutil.which(cmd), "Missing live tool " + cmd)
     check(online(), "Cannot reach archlinux.org.")
-    with open(LOG, "a", encoding="utf8") as log:
+    import tempfile
+
+    with open(LOG, "a", encoding="utf8") as log, tempfile.TemporaryDirectory(
+        prefix="arch-browser-"
+    ) as tmp:
+        browser = p["browser"]
+        image = Path(tmp) / "browser.AppImage"
+        if browser in BROWSERS:
+            report(2, f"Downloading and verifying {browser} before disk changes…")
+            fetch_browser(browser, image)
 
         def run(*args, data=None):
             log.write("> " + " ".join(args) + "\n")
@@ -582,6 +699,9 @@ def install(p):
                 run("mkswap", devices["swap"])
             report(25, "Downloading and installing the selected packages…")
             run("pacstrap", "-K", "/mnt", *packages)
+            if browser in BROWSERS:
+                report(70, f"Installing {browser}…")
+                add_browser(browser, image)
             report(74, "Setting locale, network and administrator account…")
             fstab = out("genfstab", "-U", "/mnt")
             if "swap" in devices:

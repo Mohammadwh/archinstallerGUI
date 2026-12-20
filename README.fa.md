@@ -30,6 +30,8 @@ curl -fL https://raw.githubusercontent.com/Mohammadwh/archinstallerGUI/main/setu
 
 <div dir="rtl">
 
+در بخش Applications می‌تونی Firefox، Chromium، Vivaldi، Falkon، Zen یا Helium رو انتخاب کنی. Zen و Helium در نصب واقعی از انتشار رسمی GitHub به صورت AppImage دریافت می‌شن. حجم فایل و SHA256 قبل از پارتیشن‌بندی بررسی می‌شه. این دو مرورگر از طریق Pacman به‌روز نمی‌شن.
+
 ## آزمایش نصب واقعی
 
 **حالت Blank disk جدول پارتیشن دیسک انتخابی رو جایگزین می‌کنه.** این نسخه هنوز از ابتدا تا بوت نهایی روی آرچ آزمایش نشده. فقط در ماشین مجازی آزمایشی x86_64 با UEFI یا BIOS، چهار گیگابایت رم، یک دیسک مجازی خالی ۶۴ گیگابایتی و Secure Boot خاموش تست کن. دیسک فیزیکی یا حاوی اطلاعات مهم رو متصل نکن.
@@ -39,7 +41,7 @@ curl -fL https://raw.githubusercontent.com/Mohammadwh/archinstallerGUI/main/setu
 </div>
 
 ```bash
-echo 'c75c5e6363f88f26b4a824eb80d7f463994ca89925e63d1bf2ac967e1fb55c54  /run/a' | sha256sum -c - && bash /run/a --install
+echo 'c9b7a6df0b2ffd3e48b05a4feb5481b229cfb786ba515714efd344876ec4c0cf  /run/a' | sha256sum -c - && bash /run/a --install
 ```
 
 <div dir="rtl">
