@@ -779,7 +779,9 @@ def package_error(output):
         ):
             return DownloadFailure(line[:185])
     for line in reversed(lines):
-        if re.search(r"error:|fatal:|No space left", line, re.I) and not re.search(
+        if re.search(
+            r"error:|fatal:|No space left|invalid option", line, re.I
+        ) and not re.search(
             "Failed to install packages to new root|failed to commit transaction|failed to synchronize all databases",
             line,
             re.I,
@@ -990,6 +992,7 @@ def install(p):
         )
 
         def preflight(cfg):
+            cfg = ["--config", cfg[1]] if cfg else []
             report(6, "Checking packages before disk changes…")
             run("pacman", *cfg, "-Sy", "--noconfirm")
             run("pacman", *cfg, "-Sp", "--noconfirm", "--", *packages)

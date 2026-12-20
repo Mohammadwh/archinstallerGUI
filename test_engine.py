@@ -416,7 +416,16 @@ class Tests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0)
 
             run.side_effect = fake
-            e.install(config(desktop=desktop))
+            with patch.object(
+                e, "mirror_config", return_value=["-C", "/tmp/mock.conf"]
+            ):
+                e.install(config(desktop=desktop))
+            for call in run.call_args_list:
+                cmd = call.args[0]
+                if cmd[0] == "pacman":
+                    self.assertEqual(cmd[1:3], ("--config", "/tmp/mock.conf"))
+                if cmd[0] == "pacstrap":
+                    self.assertEqual(cmd[2:4], ("-C", "/tmp/mock.conf"))
             if desktop == 3:
                 calls = [c.args[0] for c in run.call_args_list]
                 for cmd in ("pacstrap", "pacman"):

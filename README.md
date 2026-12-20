@@ -28,7 +28,7 @@ For a simulation only, append `--preview` to the launch command. If you already 
 To verify before launching, run only the download part of the command above (up to `&&`), then run the following line. The explicit `--install` flag remains optional.
 
 ```bash
-echo '147fb86ccfb9a00679ae73723d89840ed71723d9df9639390217403c5e709955  /run/a' | sha256sum -c - && bash /run/a --install
+echo '1fda716f1dfae1caaf27c9dfdc3aa7baa51c01a4db4af69a1c23efbd43982f7e  /run/a' | sha256sum -c - && bash /run/a --install
 ```
 
 ## Retry package downloads
