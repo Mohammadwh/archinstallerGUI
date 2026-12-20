@@ -26,7 +26,7 @@ curl -fL https://raw.githubusercontent.com/Mohammadwh/archinstallerGUI/main/setu
 
 </div>
 
-![صفحهٔ انتخاب دسکتاپ در نصاب آرچ](desktop-preview.png)
+![صفحهٔ انتخاب دسکتاپ در نصاب آرچ](desktop-preview-luma-eclipse.png)
 
 <div dir="rtl">
 

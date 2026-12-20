@@ -16,7 +16,7 @@ curl -fL https://raw.githubusercontent.com/Mohammadwh/archinstallerGUI/main/setu
 
 **Preview opens by default.** Choose the demo disk, use a sample password and select **Simulate** on the review screen. Your disks stay untouched. The launcher fetches any missing graphics dependencies into temporary memory. You only need the official ISO.
 
-![Arch Setup showing KDE Plasma, GNOME, Hyprland, LUMA and the console-only option](desktop-preview.png)
+![Arch Setup showing KDE Plasma, GNOME, Hyprland, LUMA and the console-only option](desktop-preview-luma-eclipse.png)
 
 ## Test an installation
 
