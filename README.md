@@ -28,8 +28,14 @@ For a simulation only, append `--preview` to the launch command. If you already 
 To verify before launching, run only the download part of the command above (up to `&&`), then run the following line. The explicit `--install` flag remains optional.
 
 ```bash
-echo '27b2b3df8cddbc797a588a9dd05e6ad6186179b49bda1e55589684cfc71b050c  /run/a' | sha256sum -c - && bash /run/a --install
+echo '147fb86ccfb9a00679ae73723d89840ed71723d9df9639390217403c5e709955  /run/a' | sha256sum -c - && bash /run/a --install
 ```
+
+## Retry package downloads
+
+Setup times a short list of HTTPS mirrors using the core database, prefers faster responses and sets five parallel downloads in a temporary pacman configuration. Mirror speed can change. Package signature checks stay enabled.
+
+For download failures during package checks or pacstrap, Setup rotates mirrors and retries twice. If those attempts fail, reconnect and choose **Retry download**. Keep Setup open. This repeats only the current package step, preserving the partition layout and reusing valid packages in the target cache. Missing, invalid or updated files may still download. **Stop** ends this session. Restarting Setup does not resume a previously closed installation.
 
 ## Follow installation progress
 

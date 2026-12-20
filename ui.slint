@@ -89,13 +89,15 @@ export component Setup inherits Window {
     in-out property <bool> alongside;
     callback change-mode;
     pure callback disk-title(string) -> string;
+    in-out property <bool> retryable;
+    callback respond(bool);
     callback next;
     callback quit;
     callback toggle(int);
     callback refresh;
     property <[string]> steps: ["Welcome","Region","Storage","Desktop","Applications","Account","Review"];
     property <[string]> headings: ["Set up Arch Linux","Region & language","Choose your disk","Choose your desktop","Make it yours","Create your account","Review your setup","Installing Arch Linux","Setup complete","Installation stopped"];
-    property <[string]> hints: ["Build your system from a clean start.","These settings apply to your installed system.","Choose an empty disk or unused space at the end of a GPT disk.","Select the environment you’ll use after installation.","Choose a browser and any additional packages.","This user will have administrator access through sudo.","Check your choices carefully before continuing.","Keep the machine powered on and connected.","You can now exit the installer.","Review the error below before retrying."];
+    property <[string]> hints: ["Build your system from a clean start.","These settings apply to your installed system.","Choose an empty disk or unused space at the end of a GPT disk.","Select the environment you’ll use after installation.","Choose a browser and any additional packages.","This user will have administrator access through sudo.","Check your choices carefully before continuing.","Keep the machine powered on and connected.","You can now exit the installer.","Check the error and network connection."];
     property <length> rail: min(285px, max(192px, self.width * 0.21));
     Rectangle {
         x: 0px; width: root.rail; background: #090e16;
@@ -275,7 +277,9 @@ export component Setup inherits Window {
         HorizontalLayout {height: 46px;
             if root.page < 7: Action {title: root.page == 0 ? "Exit" : "←  Back"; tapped => { if root.page == 0 {root.quit();} else {root.page -= 1; root.note=""; root.confirm="";} } }
             Rectangle {horizontal-stretch: 1;}
-            if root.page != 7: Action {width: 155px; title: root.page >= 8 ? "Exit" : root.page == 6 ? (root.live ? (root.alongside ? "Add & install" : "Erase & install") : "Simulate") : "Continue  →"; primary: true; danger: root.live && root.page == 6; tapped => {root.next();} }
+            if root.retryable: Action {width: 140px; title: "Stop"; tapped => {root.respond(false);} }
+            if root.retryable: Action {width: 185px; title: "Retry download"; primary: true; tapped => {root.respond(true);} }
+            if root.page != 7 && !root.retryable: Action {width: 155px; title: root.page >= 8 ? "Exit" : root.page == 6 ? (root.live ? (root.alongside ? "Add & install" : "Erase & install") : "Simulate") : "Continue  →"; primary: true; danger: root.live && root.page == 6; tapped => {root.next();} }
         }
     }
 }

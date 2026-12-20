@@ -112,6 +112,26 @@ fn activity(u: &Setup, seconds: u64, text: &str) {
 fn start(u: &Setup, p: Value) {
     let weak = u.as_weak();
     let live = u.get_live();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let window = u.as_weak();
+    u.on_respond(move |retry| {
+        if let Some(u) = window.upgrade() {
+            if !u.get_retryable() {
+                return;
+            }
+            u.set_retryable(false);
+            u.set_page(7);
+            u.set_progress(
+                if retry {
+                    "Retrying with cached packages…"
+                } else {
+                    "Stopping and unmounting…"
+                }
+                .into(),
+            );
+            let _ = tx.send(retry);
+        }
+    });
     u.set_page(7);
     u.set_progress("Checking the installation plan…".into());
     u.set_pass("".into());
@@ -126,12 +146,9 @@ fn start(u: &Setup, p: Value) {
                 .stdout(Stdio::piped())
                 .spawn()
                 .map_err(|e| e.to_string())?;
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(p.to_string().as_bytes())
-                .map_err(|e| e.to_string())?;
+            let mut input = child.stdin.take().unwrap();
+            writeln!(input, "{}", p).map_err(|e| e.to_string())?;
+            drop(p);
             let started = std::time::Instant::now();
             let mut last = 0;
             let mut message = String::new();
@@ -141,6 +158,22 @@ fn start(u: &Setup, p: Value) {
             {
                 if let Some((num, msg)) = line.split_once('|') {
                     let seconds = started.elapsed().as_secs();
+                    if num == "retry" {
+                        let reason = msg.to_string();
+                        weak.upgrade_in_event_loop(move |u| {
+                            u.set_page(9);
+                            u.set_progress(reason.into());
+                            u.set_retryable(true);
+                        })
+                        .map_err(|e| e.to_string())?;
+                        let choice = if rx.recv().unwrap_or(false) {
+                            "retry"
+                        } else {
+                            "stop"
+                        };
+                        writeln!(input, "{}", choice).map_err(|e| e.to_string())?;
+                        continue;
+                    }
                     if num == "tick" {
                         let quiet = (seconds - last) as i32;
                         let _ = weak.upgrade_in_event_loop(move |u| {
@@ -421,6 +454,14 @@ fn main() -> Result<(), slint::PlatformError> {
                 u.set_quiet(2);
             }
             assert_eq!(u.get_page(), i);
+            if i == 7 && args.iter().any(|a| a == "retry") {
+                u.set_page(9);
+                u.set_progress(
+                    "Mirror timed out. Retry reuses cached packages and keeps your partitions."
+                        .into(),
+                );
+                u.set_retryable(true);
+            }
             let mut b = vec![slint::Rgb8Pixel::default(); width * height];
             w.request_redraw();
             w.draw_if_needed(|r| {

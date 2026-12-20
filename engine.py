@@ -765,6 +765,130 @@ done
         ch("systemctl", "set-default", "graphical.target")
 
 
+class DownloadFailure(ValueError):
+    pass
+
+
+def package_error(output):
+    lines = [clean_activity(x, ()) for x in output.splitlines()]
+    for line in reversed(lines):
+        if re.search(
+            r"failed retrieving file|failed to retrieve file |operation too slow|could not resolve host|connection timed out|failed to connect|SSL connection timeout",
+            line,
+            re.I,
+        ):
+            return DownloadFailure(line[:185])
+    for line in reversed(lines):
+        if re.search(r"error:|fatal:|No space left", line, re.I) and not re.search(
+            "Failed to install packages to new root|failed to commit transaction|failed to synchronize all databases",
+            line,
+            re.I,
+        ):
+            return ValueError(line[:185])
+    return ValueError("Package installation failed. Check /run/arch-setup-install.log")
+
+
+def probe_mirror(url):
+    probe = (
+        url.replace("$repo", "core").replace("$arch", "x86_64").rstrip("/") + "/core.db"
+    )
+    try:
+        elapsed = out(
+            "curl",
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--connect-timeout",
+            "3",
+            "--max-time",
+            "7",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{time_total}",
+            probe,
+        )
+        return float(elapsed)
+    except (ValueError, OSError, sp.CalledProcessError):
+        return float("inf")
+
+
+def ranked_mirrors(text):
+    from concurrent.futures import ThreadPoolExecutor
+
+    mirrors = list(
+        dict.fromkeys(re.findall(r"(?m)^\s*Server\s*=\s*(https://\S+)", text))
+    )
+    if not mirrors:
+        return []
+    candidates = mirrors[:6]
+    for host in (
+        "geo.mirror.pkgbuild.com",
+        "mirrors.kernel.org/archlinux",
+        "mirror.rackspace.com/archlinux",
+    ):
+        url = "https://" + host + "/$repo/os/$arch"
+        if url not in candidates:
+            candidates.append(url)
+    with ThreadPoolExecutor(max_workers=9) as pool:
+        scores = sorted(zip(pool.map(probe_mirror, candidates), candidates))
+    return list(dict.fromkeys([url for t, url in scores if t < float("inf")] + mirrors))
+
+
+def mirror_config(directory, mirrors):
+    config = Path("/etc/pacman.conf")
+    if not mirrors:
+        return []
+    original = config.read_text()
+    servers = "\n".join("Server = " + x for x in mirrors)
+    custom, n = re.subn(
+        r"(?m)^[ \t]*Include[ \t]*=[ \t]*/etc/pacman.d/mirrorlist[ \t]*$",
+        lambda _: servers,
+        original,
+    )
+    if not n:
+        return []
+    custom = re.sub(r"(?m)^[ \t]*ParallelDownloads[ \t]*=.*$", "", custom)
+    custom = custom.replace("[options]", "[options]\nParallelDownloads = 5", 1)
+    path = Path(directory) / "pacman.conf"
+    path.write_text(custom)
+    return ["-C", str(path)]
+
+
+def with_retries(directory, mirrors, operation, stage):
+    attempt = 0
+    while True:
+        try:
+            return operation(mirror_config(directory, mirrors))
+        except DownloadFailure as exc:
+            report("log", str(exc))
+            if len(mirrors) > 1:
+                mirrors.append(mirrors.pop(0))
+            if attempt < 2:
+                attempt += 1
+                report(
+                    stage,
+                    f"Download interrupted. Switching mirrors and retrying ({attempt}/2)…",
+                )
+                time.sleep(2 * attempt)
+            else:
+                report(
+                    "retry",
+                    str(exc) + "  Retry keeps the current disk layout and cache.",
+                )
+                if sys.stdin.readline().strip() != "retry":
+                    raise ValueError(
+                        "Stopped after download failure. " + str(exc)
+                    ) from exc
+                attempt = 0
+            if mirrors:
+                report(
+                    "log",
+                    "Preferred mirror: "
+                    + mirrors[0].removeprefix("https://").split("/")[0],
+                )
+
+
 def install(p):
     _, packages, dm = plan(p)
     guard(p)
@@ -822,18 +946,25 @@ def install(p):
         def run(*args, data=None):
             log.write("> " + " ".join(args) + "\n")
             log.flush()
-            check(
-                sp.run(
-                    args, input=data, text=True, stdout=log, stderr=log, umask=0o022
-                ).returncode
-                == 0,
-                (
-                    "LUMA build failed"
-                    if "luma-build" in args
-                    else "Failed: " + " ".join(args)
-                )
-                + " | See /run/arch-setup-install.log",
+            offset = log.tell()
+            result = sp.run(
+                args,
+                input=data,
+                stdin=sp.DEVNULL if data is None else None,
+                text=True,
+                stdout=log,
+                stderr=log,
+                umask=0o022,
             )
+            if result.returncode:
+                if args[0] in ("pacman", "pacstrap"):
+                    with open(LOG, "rb") as errors:
+                        errors.seek(
+                            max(offset, os.fstat(errors.fileno()).st_size - 131072)
+                        )
+                        raise package_error(errors.read().decode(errors="replace"))
+                name = "LUMA build" if "luma-build" in args else " ".join(args[:3])
+                raise ValueError(name + " failed. See /run/arch-setup-install.log")
 
         def ch(*args, **kw):
             run("arch-chroot", "/mnt", *args, **kw)
@@ -852,8 +983,18 @@ def install(p):
             luma_source, deps = fetch_luma(Path(tmp), run)
             packages = list(dict.fromkeys(packages + deps))
         report(5, "Checking repository packages before writing to disk…")
-        run("pacman", "-Sy", "--noconfirm")
-        run("pacman", "-Sp", "--noconfirm", "--", *packages)
+        mirror_file = Path("/etc/pacman.d/mirrorlist")
+        report(5, "Testing HTTPS mirrors…")
+        mirrors = (
+            ranked_mirrors(mirror_file.read_text()) if mirror_file.exists() else []
+        )
+
+        def preflight(cfg):
+            report(6, "Checking packages before disk changes…")
+            run("pacman", *cfg, "-Sy", "--noconfirm")
+            run("pacman", *cfg, "-Sp", "--noconfirm", "--", *packages)
+
+        with_retries(tmp, mirrors, preflight, 6)
         guard(p)
         report(12, "Creating the EFI and root partitions…")
         flags = ["--lock=yes", "--wipe", "never", "--wipe-partitions", "never"]
@@ -932,7 +1073,12 @@ def install(p):
             if "swap" in devices:
                 run("mkswap", devices["swap"])
             report(25, "Downloading and installing the selected packages…")
-            run("pacstrap", "-K", "/mnt", *packages)
+
+            def bootstrap(cfg):
+                report(25, "Installing packages and reusing the target cache…")
+                run("pacstrap", "-K", *cfg, "/mnt", *packages)
+
+            with_retries(tmp, mirrors, bootstrap, 25)
             if browser in BROWSERS:
                 report(70, f"Installing {browser}…")
                 add_browser(browser, image)
@@ -1078,7 +1224,7 @@ def main(mode):
             )
         )
         return
-    p = json.load(sys.stdin)
+    p = json.loads(sys.stdin.readline())
     summary = plan(p)[0]
     if mode == "review":
         print(summary)

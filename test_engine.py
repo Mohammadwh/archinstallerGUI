@@ -317,7 +317,66 @@ class Tests(unittest.TestCase):
             self.test_mock_install(3)
             build.assert_called_once()
 
-    def test_mock_install(self, desktop=0):
+    def test_ranked(self):
+        with patch.object(
+            e, "probe_mirror", side_effect=lambda url: 1 if "fast.test" in url else 3
+        ):
+            result = e.ranked_mirrors(
+                "Server = https://slow.test/$repo/os/$arch\nServer = https://fast.test/$repo/os/$arch"
+            )
+        self.assertIn("fast.test", result[0])
+        self.assertIn("https://slow.test/$repo/os/$arch", result)
+
+    def test_config(self):
+        with tempfile.TemporaryDirectory() as t, patch.object(
+            pathlib.Path,
+            "read_text",
+            return_value="[options]\nParallelDownloads = 1\nSigLevel = Required\n[core]\nInclude = /etc/pacman.d/mirrorlist\n",
+        ):
+            cfg = e.mirror_config(t, ["https://fast.test/$repo/os/$arch"])
+            with open(cfg[1]) as f:
+                text = f.read()
+            self.assertIn("SigLevel = Required", text)
+            self.assertIn("Server = https://fast.test/$repo/os/$arch", text)
+            self.assertEqual(text.count("ParallelDownloads"), 1)
+
+    def test_retry_reason(self):
+        self.assertIsInstance(
+            e.package_error(
+                "error: failed retrieving file 'llvm' : Operation too slow\n==> ERROR: Failed to install packages to new root"
+            ),
+            e.DownloadFailure,
+        )
+        self.assertNotIsInstance(
+            e.package_error("error: invalid signature"), e.DownloadFailure
+        )
+
+    def test_stop_after_timeout(self):
+        from io import StringIO
+
+        mirrors = ["a", "b", "c"]
+        calls = []
+
+        def op(cfg):
+            calls.append(mirrors[0])
+            raise e.DownloadFailure("timeout")
+
+        with patch.object(e, "mirror_config", return_value=[]), patch.object(
+            e.time, "sleep"
+        ), patch.object(e, "report"), patch.object(sys, "stdin", StringIO("stop\n")):
+            with self.assertRaisesRegex(ValueError, "Stopped"):
+                e.with_retries("", mirrors, op, 25)
+        self.assertEqual(calls, ["a", "b", "c"])
+
+    def test_manual_retry_no_reformat(self):
+        from io import StringIO
+
+        with patch.object(e.time, "sleep"), patch.object(
+            sys, "stdin", StringIO("retry\n")
+        ):
+            self.test_mock_install(failures=3)
+
+    def test_mock_install(self, desktop=0, failures=0):
         with tempfile.TemporaryDirectory() as tmp, patch.object(
             e, "guard"
         ) as guard, patch.object(e, "online", return_value=True), patch.object(
@@ -334,7 +393,17 @@ class Tests(unittest.TestCase):
             e.sp, "run"
         ) as run:
 
+            attempts = []
+
             def fake(argv, **kwargs):
+                if argv[0] == "pacstrap":
+                    attempts.append(argv)
+                    if len(attempts) <= failures:
+                        kwargs["stdout"].write(
+                            "error: failed retrieving file abcd: Operation too slow\n"
+                        )
+                        kwargs["stdout"].flush()
+                        return subprocess.CompletedProcess(argv, 1)
                 if "bootctl" in argv:
                     for f in [
                         "boot/EFI/BOOT/BOOTX64.EFI",
@@ -357,6 +426,10 @@ class Tests(unittest.TestCase):
                 self.assertIn(
                     ("arch-chroot", "/mnt", "systemctl", "enable", "sddm"), calls
                 )
+            self.assertEqual(len(attempts), failures + 1)
+            self.assertEqual(
+                sum(c.args[0][0] == "mkfs.ext4" for c in run.call_args_list), 1
+            )
             self.assertEqual(guard.call_count, 3)
             self.assertTrue((e.TARGET / "boot/loader/entries/arch.conf").exists())
             self.assertNotIn("dummy-pass", (e.TARGET / "log").read_text())
