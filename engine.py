@@ -2,6 +2,7 @@
 
 import json, os, re, shutil, subprocess as sp, sys, time
 from pathlib import Path
+from contextlib import contextmanager
 
 MIN_INSTALL_GIB = 10
 MIN_ROOT_GIB = MIN_INSTALL_GIB - 2  # Boot and partition alignment allowance.
@@ -513,6 +514,89 @@ def report(i, msg):
     print(str(i) + "|" + msg.replace("\n", " "), flush=True)
 
 
+def clean_activity(line, secrets):
+    line = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line).strip()
+    if not line or line.startswith(("> ", "https://", "http://")):
+        return ""
+    for secret in secrets:
+        if secret:
+            line = line.replace(secret, "[redacted]")
+    line = re.sub(r"https?://\S+", "[URL]", line)
+    return "".join(c for c in line if c.isprintable())[:240]
+
+
+def watch_output(stream, stop, secrets):
+    # Only the current run. Never block a package manager on the UI.
+    pending = b""
+    last_sizes = {}
+    while True:
+        done = stop.wait(0.5)
+        try:
+            if os.fstat(stream.fileno()).st_size - stream.tell() > 65536:
+                stream.seek(-65536, 2)
+                stream.readline(65536)
+                pending = b""
+            data = pending + stream.read(65536)
+            lines = data.replace(b"\r", b"\n").split(b"\n")
+            pending = b"" if done else lines.pop()
+            if len(pending) > 65536:
+                pending = b""
+            recent = []
+            for raw in reversed(lines):
+                line = clean_activity(raw.decode(errors="replace"), secrets)
+                if line and line not in recent:
+                    recent.append(line)
+                if len(recent) == 6:
+                    break
+            for line in reversed(recent):
+                report("log", line)
+            if not done:
+                cache = TARGET / "var/cache/pacman/pkg"
+                sizes = {}
+                for pattern in ("download-*/*.part", "*.part"):
+                    for path in cache.glob(pattern):
+                        try:
+                            sizes[path] = path.stat().st_size
+                        except OSError:
+                            continue
+                for path, size in sizes.items():
+                    if size > last_sizes.get(path, 0):
+                        name = path.name.split(".pkg.tar")[0]
+                        report(
+                            "log",
+                            clean_activity(
+                                f"Downloading  {size/1048576:.1f} MiB   {name}", secrets
+                            ),
+                        )
+                        break
+                last_sizes = sizes
+        except OSError:
+            pass
+        report("tick", "")
+        if done:
+            return
+
+
+@contextmanager
+def live_output(p):
+    import threading
+
+    with open(LOG, "a+b") as stream:
+        stream.seek(0, 2)
+        stop = threading.Event()
+        worker = threading.Thread(
+            target=watch_output,
+            args=(stream, stop, (p["password"], p.get("unlock"))),
+            daemon=True,
+        )
+        worker.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            worker.join(timeout=2)
+
+
 def guard(p):
     check(
         os.geteuid() == 0
@@ -1008,8 +1092,10 @@ def main(mode):
         ]:
             report(i, "Simulation   /   " + s)
             time.sleep(0.45)
+            report("tick", "")
     elif mode == "install":
-        install(p)
+        with live_output(p):
+            install(p)
     else:
         raise ValueError("Unknown mode")
 

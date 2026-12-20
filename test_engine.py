@@ -166,6 +166,50 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 e.free_tail(t)
 
+    def test_activity_filter(self):
+        secrets = ("test-secret", "test-key")
+        clean = e.clean_activity
+        self.assertEqual(clean("> chpasswd", secrets), "")
+        self.assertEqual(clean("https://mirror/a", secrets), "")
+        self.assertEqual(
+            clean("\x1b[32mBuilding\x1b[0m test-secret test-key", secrets),
+            "Building [redacted] [redacted]",
+        )
+        self.assertNotIn(
+            "token", clean("failed https://example.com/?token=abc", secrets)
+        )
+
+    def test_activity_live(self):
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            e, "LOG", tmp + "/log"
+        ), patch.object(e, "TARGET", pathlib.Path(tmp)):
+            log = pathlib.Path(e.LOG)
+            log.write_text("Old installation\n")
+            part = e.TARGET / "var/cache/pacman/pkg/download-test/core.pkg.tar.zst.part"
+            part.parent.mkdir(parents=True)
+            part.write_bytes(bytes(1048576))
+            updates = []
+            received = threading.Event()
+
+            def record(key, value):
+                updates.append((key, value))
+                if key == "tick":
+                    received.set()
+
+            with patch.object(e, "report", side_effect=record), e.live_output(config()):
+                with log.open("a") as out:
+                    out.write("Building compositor\rtest partial")
+                self.assertTrue(received.wait(3))
+                self.assertIn(("log", "Building compositor"), updates)
+                self.assertTrue(any("1.0 MiB" in v for k, v in updates))
+                with log.open("a") as out:
+                    out.write(" line\n-1|example\n")
+            self.assertIn(("log", "test partial line"), updates)
+            self.assertIn(("log", "-1|example"), updates)
+            self.assertNotIn(("log", "Old installation"), updates)
+
     def test_guard(self):
         with patch.object(e.os, "geteuid", return_value=1000), patch.object(
             e.sp, "run"

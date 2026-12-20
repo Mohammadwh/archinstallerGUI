@@ -62,6 +62,9 @@ export component Setup inherits Window {
     in-out property <string> status: "Preview";
     in-out property <string> progress;
     in-out property <int> percent;
+    in-out property <[string]> activity;
+    in-out property <string> elapsed: "Elapsed  00:00";
+    in-out property <int> quiet: 0;
     in-out property <bool> live;
     in-out property <bool> online;
     in-out property <[bool]> picks: [false,false,false,false,false,false,false,false,false,false,false,false];
@@ -241,11 +244,30 @@ export component Setup inherits Window {
                 Label { text: root.live ? (root.alongside ? "Append to GPT. Type ADD followed by a space and the disk path." : "All data on this disk will be lost. Type the full device path to confirm.") : "Preview only. The installation will be simulated."; color: #ffbd90; }
                 if root.live: LineEdit {text <=> root.confirm; placeholder-text: root.alongside ? "ADD /dev/…" : "/dev/…";}
             }
-            if root.page >= 7: VerticalLayout {spacing: 16px; alignment: center;
-                Label {text: root.progress; font-size: 18px;}
-                Rectangle {height: 9px; background: #233042; border-radius: 5px;
-                    Rectangle {x: 0px; width: parent.width * root.percent / 100; border-radius: 5px; background: #48c5ff; }
+            if root.page >= 7: VerticalLayout {spacing: 14px;
+                Rectangle {height: 3px;}
+                HorizontalLayout {spacing: 12px;
+                    Label {text: root.progress; color: root.page == 9 ? #ffad95 : #edf5ff; font-size: 18px; horizontal-stretch: 1;}
+                    Text {text: root.elapsed; color: #b7c8dc; font-size: 16px; vertical-alignment: center;}
                 }
+                Rectangle {height: 8px; background: #233042; border-radius: 4px;
+                    Rectangle {x: 0px; width: parent.width * root.percent / 100; border-radius: 4px; background: root.page == 9 ? #ff987d : #48c5ff; }
+                }
+                Panel {vertical-stretch: 1; background: #0a1019; clip: true;
+                    Rectangle {y: 0px; height: 48px; background: #151f2c;
+                        Rectangle {x: 18px; y: 20px; width: 8px; height: 8px; border-radius: 4px; background: root.page == 9 ? #ff987d : root.quiet >= 30 ? #ffc076 : #48c5ff;}
+                        Text {x: 37px; text: root.page == 7 ? (root.live ? "Live activity" : "Preview activity") : "Recent activity"; color: #e6effc; font-size: 16px; font-weight: 600; vertical-alignment: center;}
+                        Text {x: parent.width - self.width - 18px; width: self.preferred-width; text: root.page != 7 ? "" : root.quiet >= 30 ? "No new output for " + root.quiet + "s" : root.quiet == 0 ? "Updated now" : "Last output " + root.quiet + "s ago"; color: root.quiet >= 30 ? #ffc076 : #98adc4; font-size: 14px; vertical-alignment: center;}
+                    }
+                    rows := Rectangle {y: 54px; height: max(0px, parent.height - 61px); clip: true;
+                        for line[i] in root.activity: Rectangle {
+                            y: i * 32px; height: 32px; visible: self.y + self.height <= parent.height;
+                            background: i == 0 ? #112638 : transparent;
+                            Text {x: 18px; width: parent.width - 36px; text: line; overflow: elide; vertical-alignment: center; font-size: 15px; color: i == 0 ? #71d3ff : #b6c6d9;}
+                        }
+                    }
+                }
+                Label {font-size: 14px; color: #99aec5; text: !root.live ? "Simulation only   •   No disk changes" : "Newest first   •   Full log   /run/arch-setup-install.log";}
             }
         }
         if root.note != "": Label {text: root.note; color: #ffb694; font-size: 15px; }

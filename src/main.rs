@@ -97,6 +97,18 @@ fn plan(u: &Setup) -> Value {
         "password":u.get_pass().as_str(),
         "confirm":u.get_confirm().as_str()})
 }
+fn timestamp(seconds: u64) -> String {
+    format!("{:02}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn activity(u: &Setup, seconds: u64, text: &str) {
+    let line = format!("{}    {}", timestamp(seconds), text);
+    let mut rows = vec![line];
+    rows.extend(u.get_activity().iter().take(19).map(|s| s.to_string()));
+    u.set_activity(strings(rows));
+    u.set_quiet(0);
+}
+
 fn start(u: &Setup, p: Value) {
     let weak = u.as_weak();
     let live = u.get_live();
@@ -120,21 +132,40 @@ fn start(u: &Setup, p: Value) {
                 .unwrap()
                 .write_all(p.to_string().as_bytes())
                 .map_err(|e| e.to_string())?;
+            let started = std::time::Instant::now();
+            let mut last = 0;
             let mut message = String::new();
             for line in BufReader::new(child.stdout.take().unwrap())
                 .lines()
                 .map_while(Result::ok)
             {
                 if let Some((num, msg)) = line.split_once('|') {
-                    let n = num.parse::<i32>().unwrap_or(-1);
-                    if n < 0 {
+                    let seconds = started.elapsed().as_secs();
+                    if num == "tick" {
+                        let quiet = (seconds - last) as i32;
+                        let _ = weak.upgrade_in_event_loop(move |u| {
+                            u.set_elapsed(format!("Elapsed  {}", timestamp(seconds)).into());
+                            u.set_quiet(quiet);
+                        });
+                        continue;
+                    }
+                    last = seconds;
+                    let n = if num == "log" {
+                        -2
+                    } else {
+                        num.parse::<i32>().unwrap_or(-1)
+                    };
+                    if n == -1 {
                         message = msg.into();
                         continue;
                     }
                     let txt = msg.to_string();
                     let _ = weak.upgrade_in_event_loop(move |u| {
-                        u.set_percent(n);
-                        u.set_progress(txt.into());
+                        activity(&u, seconds, &txt);
+                        if n >= 0 {
+                            u.set_percent(n);
+                            u.set_progress(txt.into());
+                        }
                     });
                 }
             }
@@ -363,7 +394,32 @@ fn main() -> Result<(), slint::PlatformError> {
             u.set_unlock("testonly-12345".into());
             u.set_again(u.get_unlock());
         }
-        for i in 0..7 {
+        for i in 0..8 {
+            if i == 7 {
+                u.set_page(7);
+                u.set_live(true);
+                u.set_status("Connected".into());
+                u.set_online(true);
+                u.set_percent(25);
+                u.set_progress("Downloading and installing the selected packages…".into());
+                u.set_elapsed("Elapsed  03:42".into());
+                for (time, line) in [
+                    (12, "Checking repository packages"),
+                    (21, "Creating partitions"),
+                    (25, "Formatting and mounting filesystems"),
+                    (32, "Retrieving packages…"),
+                    (85, "Downloading linux-firmware"),
+                    (170, "Checking package integrity"),
+                    (184, "Loading package files"),
+                    (196, "Installing glibc"),
+                    (202, "Installing systemd"),
+                    (215, "Installing linux"),
+                    (220, "Installing linux-firmware"),
+                ] {
+                    activity(&u, time, line);
+                }
+                u.set_quiet(2);
+            }
             assert_eq!(u.get_page(), i);
             let mut b = vec![slint::Rgb8Pixel::default(); width * height];
             w.request_redraw();

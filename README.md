@@ -28,8 +28,14 @@ For a simulation only, append `--preview` to the launch command. If you already 
 To verify before launching, run only the download part of the command above (up to `&&`), then run the following line. The explicit `--install` flag remains optional.
 
 ```bash
-echo '304f916eb724eb168c51dc4cfc9fde306cb782105de3a6ef9009d9631eb1a6d8  /run/a' | sha256sum -c - && bash /run/a --install
+echo '27b2b3df8cddbc797a588a9dd05e6ad6186179b49bda1e55589684cfc71b050c  /run/a' | sha256sum -c - && bash /run/a --install
 ```
+
+## Follow installation progress
+
+The bar tracks installation stages. **Live activity** shows recent output, newest first, with elapsed timestamps. During package downloads, growing partial files may also show the number of MiB received for one package. After 30 seconds without output the time turns amber. A quiet compiler can still be working.
+
+To follow the full log on another live console, run `tail -f /run/arch-setup-install.log`. Save it before rebooting if you need to troubleshoot.
 
 ## Testing the 10 GiB minimum
 
@@ -76,6 +82,6 @@ python3 -m unittest -v
 ./package.sh
 ```
 
-The renderer writes seven PPM images. Packaging generates `setup.run` and `SHA256SUMS`. Update the verification commands in both guides when the digest changes.
+The renderer writes eight PPM images including a sample activity screen. Packaging generates `setup.run` and `SHA256SUMS`. Update the verification commands in both guides when the digest changes.
 
 </details>
