@@ -66,13 +66,34 @@ export component Setup inherits Window {
     in-out property <bool> online;
     in-out property <bool> luma;
     in-out property <[bool]> picks: [false,false,false,false,false,false,false,false,false,false,false,false];
+    in-out property <bool> bios;
+    in-out property <bool> split-home;
+    in-out property <bool> crypto;
+    in-out property <bool> protect-tab;
+    in-out property <string> root-size: "32";
+    in-out property <string> swap: "None";
+    in-out property <string> loader: "Auto";
+    in-out property <string> home-fs: "ext4";
+    in-out property <string> shell: "bash";
+    in-out property <string> profile: "Custom";
+    in-out property <string> graphics: "Auto";
+    in-out property <bool> bluetooth;
+    in-out property <bool> firewall;
+    in-out property <bool> ssh;
+    in-out property <bool> tools;
+    in-out property <[int]> sizes;
+    in-out property <string> unlock;
+    in-out property <string> again;
+    in-out property <bool> alongside;
+    callback change-mode;
+    pure callback disk-title(string) -> string;
     callback next;
     callback quit;
     callback toggle(int);
     callback refresh;
     property <[string]> steps: ["Welcome","Region","Storage","Desktop","Applications","Account","Review"];
     property <[string]> headings: ["Set up Arch Linux","Region & language","Choose your disk","Choose your desktop","Make it yours","Create your account","Review your setup","Installing Arch Linux","Setup complete","Installation stopped"];
-    property <[string]> hints: ["Build your system from a clean start.","These settings apply to your installed system.","Only unused disks with no detected partitions or signatures are eligible.","Select the environment you’ll use after installation.","Choose a browser and any additional packages.","This user will have administrator access through sudo.","Check your choices carefully before continuing.","Keep the machine powered on and connected.","You can now exit the installer.","Review the error below before retrying."];
+    property <[string]> hints: ["Build your system from a clean start.","These settings apply to your installed system.","Choose an empty disk or unused space at the end of a GPT disk.","Select the environment you’ll use after installation.","Choose a browser and any additional packages.","This user will have administrator access through sudo.","Check your choices carefully before continuing.","Keep the machine powered on and connected.","You can now exit the installer.","Review the error below before retrying."];
     property <length> rail: min(285px, max(192px, self.width * 0.21));
     Rectangle {
         x: 0px; width: root.rail; background: #090e16;
@@ -110,15 +131,24 @@ export component Setup inherits Window {
                 }
                 Panel { min-height: 135px; VerticalLayout { padding: 22px; spacing: 9px;
                     Text { text: root.live ? "Live installation" : "Safe preview"; color: #54cbff; font-size: 24px; font-weight: 700; }
-                    Label { text: root.live ? "UEFI   /   GPT   /   systemd-boot\nHave a dedicated blank disk ready. Existing partitions cannot be resized here." : "Explore all seven steps on a virtual disk. No disk changes will be made. Use a sample password."; }
+                    Label { text: root.live ? "Automatic boot detection   /   GPT\nUse a blank disk or trailing free space on UEFI. No partition resizing." : "Explore all seven steps on a virtual disk. No disk changes will be made. Use a sample password."; }
                 } }
-                Panel { min-height: 112px; VerticalLayout { padding: 22px; spacing: 8px;
+                Panel { min-height: 106px; VerticalLayout { padding: 14px; spacing: 6px;
                     Text {text: "Linux kernel"; color: white; font-weight: 600;}
                     ComboBox { model: ["linux","linux-lts","linux-zen","linux-hardened"]; current-value <=> root.kernel; }
                 } }
-                Label {text: "Independent installer   •   x86_64   /   English interface"; }
+                HorizontalLayout { spacing: 10px;
+                    Action {title: "Bluetooth"; primary: root.bluetooth; tapped => {root.bluetooth = !root.bluetooth;} }
+                    Action {title: "Firewall"; primary: root.firewall; tapped => {root.firewall = !root.firewall;} }
+                    Action {title: "SSH"; primary: root.ssh; tapped => {root.ssh = !root.ssh;} }
+                    Action {title: "VMware tools"; primary: root.tools; tapped => {root.tools = !root.tools;} }
+                }
             }
             if root.page == 1: VerticalLayout { alignment: center; spacing: 14px;
+                HorizontalLayout {spacing: 12px;
+                    VerticalLayout {Label {text: "Login shell";} ComboBox {model: ["bash","zsh","fish"]; current-value <=> root.shell;}}
+                    VerticalLayout {Label {text: "Graphics";} ComboBox {model: ["Auto","Intel","AMD","NVIDIA open","Mesa"]; current-value <=> root.graphics;}}
+                }
                 Label { text: "System language and locale"; }
                 ComboBox { model: ["en_US","en_GB","fa_IR","de_DE","fr_FR","es_ES","it_IT","tr_TR","ja_JP"]; current-value <=> root.locale; }
                 Label {text: "Time zone"; }
@@ -126,15 +156,40 @@ export component Setup inherits Window {
                 Label {text: "Console keyboard after boot (installer uses US)"; }
                 ComboBox {model: ["us","uk","de","fr","es","it"]; current-value <=> root.keyboard;}
             }
-            if root.page == 2: VerticalLayout { spacing: 13px;
-                HorizontalLayout {Label {text: "Destination    /    32 GiB minimum"; horizontal-stretch: 1;} Action {title: "Refresh"; tapped => {root.refresh();}} }
-                ScrollView { vertical-stretch: 1; VerticalLayout {spacing: 6px; alignment: start;
-                    for item[i] in root.disks: Action {title: item; primary: root.disk == i; tapped => {root.disk=i;} }
-                    if root.disks.length == 0: Label {text: "No eligible disk. Attach a blank virtual disk and refresh.";}
+            if root.page == 2: VerticalLayout {spacing: 10px; alignment: start;
+                HorizontalLayout { spacing: 8px; Label {text: (root.bios ? "BIOS" : "UEFI") + "  /  GPT"; horizontal-stretch: 1;}
+                    Action {title: "Blank disk"; primary: !root.alongside; tapped => { if root.alongside {root.change-mode();} } }
+                    if !root.bios: Action {title: "Free space"; primary: root.alongside; tapped => { if !root.alongside {root.change-mode();} } }
+                    Action {title: "Refresh"; tapped => {root.refresh();}} }
+                ScrollView { min-height: 50px; max-height: min(154px,root.height * 0.18); preferred-height: min(154px,max(52px,root.height - 610px)); vertical-stretch: 1; VerticalLayout {spacing: 6px; alignment: start;
+                    for item[i] in root.disks: Action {title: root.disk-title(item); primary: root.disk == i; tapped => {root.disk=i; root.confirm="";} }
+                    if root.disks.length == 0: Label {text: root.alongside ? "Need 32 GiB of trailing free space on an idle GPT disk." : "Attach an empty 32+ GiB disk and refresh.";}
                 } }
-                Label {text: "Root filesystem"; }
-                ComboBox { model: ["ext4","btrfs","xfs"]; current-value <=> root.fs; }
-                Label {text: "A new partition table, 1 GiB EFI partition and root partition will replace the contents of the selected disk."; color: #ffbf96;}
+                HorizontalLayout {height: 63px; spacing: 10px;
+                    VerticalLayout {Label {text: "Bootloader";} ComboBox {model: ["Auto","systemd-boot","GRUB"]; current-value <=> root.loader;} }
+                    VerticalLayout {Label {text: "Root filesystem";} ComboBox {model: ["ext4","btrfs","xfs"]; current-value <=> root.fs;} }
+                    VerticalLayout {Label {text: "Swap";} ComboBox {model: ["None","ZRAM","2 GiB","4 GiB","8 GiB","16 GiB"]; current-value <=> root.swap;} }
+                }
+                HorizontalLayout {spacing: 10px;
+                    Action {title: "Automatic"; primary: !root.split-home && !root.crypto; tapped => {root.split-home=false;root.crypto=false;} }
+                    Action {title: "Separate /home"; primary: root.split-home; tapped => {root.split-home=true; root.crypto=false;} }
+                    Action {title: "LUKS2 root"; primary: root.crypto; tapped => {root.crypto = !root.crypto; if root.crypto {root.split-home=false;root.swap="ZRAM";} } }
+                }
+                if root.split-home: HorizontalLayout {height: 38px; spacing: 10px;
+                    Label {text: "Root size (GiB)";} LineEdit {text <=> root.root-size; input-type: number;}
+                    Label {text: "/home";} ComboBox {model: ["ext4","btrfs","xfs"]; current-value <=> root.home-fs;}
+                }
+                if root.disk >= 0: Rectangle {
+                    height: 32px; border-radius: 6px; clip: true;
+                    property <int> cap: max(1,root.sizes[root.disk]);
+                    property <int> sw: root.swap == "2 GiB" ? 2 : root.swap == "4 GiB" ? 4 : root.swap == "8 GiB" ? 8 : root.swap == "16 GiB" ? 16 : 0;
+                    property <length> used: (self.width - 44px) * (root.split-home ? clamp(root.root-size.to-float(),0,self.cap - 1) : max(0,self.cap - self.sw - 1)) / max(1,self.cap - 1);
+                    Rectangle {x: 0px; width: 44px; background: #767ce5; Text {text: "boot"; color: white; horizontal-alignment: center; font-size: 13px;}}
+                    Rectangle {x: 44px; width: parent.used; background: #2586bf; Text {text: "/"; color: white; horizontal-alignment: center;}}
+                    Rectangle {x: 44px + parent.used; width: max(0px,parent.width - self.x - (parent.width - 44px) * parent.sw / max(1,parent.cap - 1)); background: #187e6d; clip: true; Text {text: "/home"; color: white; horizontal-alignment: center;}}
+                    Rectangle {x: parent.width - self.width; width: (parent.width - 44px) * parent.sw / max(1,parent.cap - 1); background: #c4853a; clip: true; Text {text: "swap"; color: white; horizontal-alignment: center; font-size: 12px;}}
+                }
+                Label {text: root.alongside ? "Append new partitions only. Existing partitions stay in place." : root.crypto ? "Root only. Use None or ZRAM. Boot stays unencrypted." : "Whole disk • Boot uses 1 GiB. Free space goes to /home when separate."; color: #ffbf96;}
             }
             if root.page == 3: VerticalLayout {spacing: 13px;
                 HorizontalLayout {spacing: 16px;
@@ -148,8 +203,10 @@ export component Setup inherits Window {
                 Action { title: "No desktop (CLI only)"; primary: root.desktop == 4; tapped => {root.desktop=4;} }
             }
             if root.page == 4: VerticalLayout {spacing: 10px;
-                Label {text: "Browser"; }
-                ComboBox {model: ["None","Firefox","Chromium","Vivaldi","Falkon"]; current-value <=> root.browser;}
+                HorizontalLayout {spacing: 10px;
+                    VerticalLayout {Label {text: "Browser";} ComboBox {model: ["None","Firefox","Chromium","Vivaldi","Falkon"]; current-value <=> root.browser;}}
+                    VerticalLayout {Label {text: "Add a software profile";} ComboBox {model: ["Custom","Developer","Office","Creator","Gaming"]; current-value <=> root.profile;}}
+                }
                 Rectangle { vertical-stretch: 1; max-height: 234px;
                     for app[i] in ["Git","Code","Docker","VLC","Blender","GIMP","Krita","LibreOffice","Thunderbird","OBS Studio","Telegram","Flatpak"]: Action {
                         x: mod(i,3) * ((parent.width + 10px)/3); y: floor(i/3) * (parent.height/4);
@@ -161,15 +218,29 @@ export component Setup inherits Window {
                 LineEdit {text <=> root.extra; placeholder-text: "e.g. btop nano fastfetch"; }
             }
             if root.page == 5: VerticalLayout { alignment: center; spacing: 9px;
-                Label {text: "Computer name";} LineEdit {text <=> root.host;}
-                Label {text: "Username";} LineEdit {text <=> root.login; placeholder-text: "alex";}
-                Label {text: "Password (at least 10 characters)";} LineEdit {text <=> root.pass; input-type: password;}
-                Label {text: "Repeat password";} LineEdit {text <=> root.repeat-pass; input-type: password;}
+                if root.crypto: HorizontalLayout { spacing: 10px;
+                    Action {title: "Account"; primary: !root.protect-tab; tapped => {root.protect-tab=false;} }
+                    Action {title: "Disk passphrase"; primary: root.protect-tab; tapped => {root.protect-tab=true;} }
+                }
+                if !root.protect-tab || !root.crypto: VerticalLayout {spacing: 9px;
+                    Label {text: "Computer name";} LineEdit {text <=> root.host;}
+                    Label {text: "Username";} LineEdit {text <=> root.login; placeholder-text: "alex";}
+                    Label {text: "Password (at least 10 characters)";}
+                    LineEdit {text <=> root.pass; input-type: password;}
+                    Label {text: "Repeat password";}
+                    LineEdit {text <=> root.repeat-pass; input-type: password;}
+                }
+                if root.protect-tab && root.crypto: VerticalLayout {spacing: 9px;
+                    Label {text: "Disk passphrase (12+ US ASCII characters). Required at every boot.";}
+                    LineEdit {text <=> root.unlock; input-type: password;}
+                    Label {text: "Repeat disk passphrase";}
+                    LineEdit {text <=> root.again; input-type: password;}
+                }
             }
             if root.page == 6: VerticalLayout {spacing: 12px;
                 ScrollView { VerticalLayout {alignment: start; Label {text: root.summary; color: white; font-size: 17px;} } }
-                Label { text: root.live ? "All data on this disk will be lost. Type the full device path to confirm." : "Preview only. The installation will be simulated."; color: #ffbd90; }
-                if root.live: LineEdit {text <=> root.confirm; placeholder-text: "/dev/…";}
+                Label { text: root.live ? (root.alongside ? "Append to GPT. Type ADD followed by a space and the disk path." : "All data on this disk will be lost. Type the full device path to confirm.") : "Preview only. The installation will be simulated."; color: #ffbd90; }
+                if root.live: LineEdit {text <=> root.confirm; placeholder-text: root.alongside ? "ADD /dev/…" : "/dev/…";}
             }
             if root.page >= 7: VerticalLayout {spacing: 16px; alignment: center;
                 Label {text: root.progress; font-size: 18px;}
@@ -183,7 +254,7 @@ export component Setup inherits Window {
         HorizontalLayout {height: 46px;
             if root.page < 7: Action {title: root.page == 0 ? "Exit" : "←  Back"; tapped => { if root.page == 0 {root.quit();} else {root.page -= 1; root.note=""; root.confirm="";} } }
             Rectangle {horizontal-stretch: 1;}
-            if root.page != 7: Action {width: 155px; title: root.page >= 8 ? "Exit" : root.page == 6 ? (root.live ? "Erase & install" : "Simulate") : "Continue  →"; primary: true; danger: root.live && root.page == 6; tapped => {root.next();} }
+            if root.page != 7: Action {width: 155px; title: root.page >= 8 ? "Exit" : root.page == 6 ? (root.live ? (root.alongside ? "Add & install" : "Erase & install") : "Simulate") : "Continue  →"; primary: true; danger: root.live && root.page == 6; tapped => {root.next();} }
         }
     }
 }

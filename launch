@@ -17,7 +17,7 @@ cp "$source_dir"/{arch-setup,engine.py} .
 chmod 700 arch-setup
 mkdir cache runtime db
 if ! command -v python3 >/dev/null; then echo 'Python 3 required on the live image.'; exit 1; fi
-if ldd ./arch-setup | grep 'not found' || [[ ! -d /usr/share/X11/xkb || ! -d /usr/share/fonts/TTF ]]; then
+if ldd ./arch-setup | grep 'not found' || [[ ! -d /usr/share/libinput || ! -d /usr/share/fonts/TTF || ( ! -r /usr/share/xkeyboard-config-2/rules/evdev && ! -r /usr/share/X11/xkb/rules/evdev ) ]]; then
     echo 'Fetching input and font libraries into temporary memory…'
     cp -a /var/lib/pacman/local db/
     # Pacman drops privileges for downloads. Its private download-* directories
@@ -35,7 +35,38 @@ if ldd ./arch-setup | grep 'not found' || [[ ! -d /usr/share/X11/xkb || ! -d /us
     done
 fi
 export LD_LIBRARY_PATH="$work/runtime/usr/lib"
-if [[ -d runtime/usr/share/X11/xkb ]]; then export XKB_CONFIG_ROOT="$work/runtime/usr/share/X11/xkb"; fi
+# Arch ships versioned XKB data. Resolve it inside the extracted runtime.
+export XKB_DEFAULT_RULES=evdev XKB_DEFAULT_MODEL=pc105 XKB_DEFAULT_LAYOUT=us
+unset XKB_DEFAULT_VARIANT XKB_DEFAULT_OPTIONS XKB_CONFIG_ROOT
+for share in "$work/runtime/usr/share" /usr/share; do
+    for dir in "$share"/xkeyboard-config-* "$share/X11/xkb"; do
+        if [[ -r "$dir/rules/evdev" && -r "$dir/symbols/us" ]]; then
+            export XKB_CONFIG_ROOT="$dir"
+            break 2
+        fi
+    done
+done
+if [[ -z ${XKB_CONFIG_ROOT:-} ]]; then
+    echo "Missing XKB rules/evdev. Check the xkeyboard-config download." >&2
+    exit 1
+fi
+if [[ -d "$work/runtime/usr/share/libinput" ]]; then
+    export LIBINPUT_QUIRKS_DIR="$work/runtime/usr/share/libinput"
+fi
+# Slint creates this keymap lazily on the first keyboard event. Fail early
+# with a useful message if library and data versions are incompatible.
+python3 -I - <<'CHECK'
+from ctypes import CDLL, c_int, c_void_p
+x = CDLL("libxkbcommon.so.0")
+x.xkb_context_new.argtypes = [c_int]
+x.xkb_context_new.restype = c_void_p
+x.xkb_keymap_new_from_names.argtypes = [c_void_p, c_void_p, c_int]
+x.xkb_keymap_new_from_names.restype = c_void_p
+ctx = x.xkb_context_new(0)
+if not ctx or not x.xkb_keymap_new_from_names(ctx, None, 0):
+    raise SystemExit("Keyboard map failed. Check XKB_CONFIG_ROOT and xkeyboard-config.")
+print("Keyboard map ready (evdev / us)")
+CHECK
 cat > fonts.conf <<EOF
 <fontconfig><dir>/usr/share/fonts</dir><dir>$work/runtime/usr/share/fonts</dir><cachedir>$work/fonts</cachedir><alias><family>sans-serif</family><prefer><family>DejaVu Sans</family></prefer></alias></fontconfig>
 EOF

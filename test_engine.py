@@ -1,51 +1,276 @@
 import unittest, tempfile, pathlib, subprocess, sys, json
 from unittest.mock import patch
 import engine as e
+
+
 def config(**kw):
-    p=dict(user="alex",password="dummy-pass123",host="arch",zone="UTC",keyboard="us",locale="en_US",label=e.DEMO,confirm="/dev/vda",desktop=0,browser="Firefox",kernel="linux",fs="ext4",apps=[False]*12,extra="btop")
+    p = dict(
+        user="alex",
+        password="dummy-pass123",
+        host="arch",
+        zone="UTC",
+        keyboard="us",
+        locale="en_US",
+        label=e.DEMO,
+        confirm="/dev/vda",
+        desktop=0,
+        browser="Firefox",
+        kernel="linux",
+        fs="ext4",
+        apps=[False] * 12,
+        extra="btop",
+    )
     p.update(kw)
     return p
+
+
 class Tests(unittest.TestCase):
     def test_all(self):
         for desktop in range(5):
-            for kernel in ['linux','linux-lts','linux-zen','linux-hardened']:
-                for fs in ['ext4','btrfs','xfs']:
-                    summary,pkgs,dm=e.plan(config(desktop=desktop,kernel=kernel,fs=fs))
-                    self.assertTrue({'btop','firefox',kernel}<=set(pkgs))
-                    self.assertNotIn('dummy-pass',summary)
-                    self.assertEqual(dm,['sddm','gdm','sddm','',''][desktop])
+            for kernel in ["linux", "linux-lts", "linux-zen", "linux-hardened"]:
+                for fs in ["ext4", "btrfs", "xfs"]:
+                    summary, pkgs, dm = e.plan(
+                        config(desktop=desktop, kernel=kernel, fs=fs)
+                    )
+                    self.assertTrue({"btop", "firefox", kernel} <= set(pkgs))
+                    self.assertNotIn("dummy-pass", summary)
+                    self.assertEqual(dm, ["sddm", "gdm", "sddm", "", ""][desktop])
+
     def test_minimal(self):
-        _,pkgs,_=e.plan(config(desktop=4,browser='None',extra=''))
-        self.assertFalse({'slint','mesa','firefox','plasma-meta','sddm','gdm'}&set(pkgs))
+        _, pkgs, _ = e.plan(config(desktop=4, browser="None", extra=""))
+        self.assertFalse(
+            {"slint", "mesa", "firefox", "plasma-meta", "sddm", "gdm"} & set(pkgs)
+        )
+
     def test_invalid(self):
-        for arg in [dict(user='root'),dict(zone='../etc'),dict(host='x\n'),dict(extra='-S'),dict(extra='vim;id'),dict(password='a'),dict(fs='tmp'),dict(desktop=-1)]:
-            with self.assertRaises(ValueError): e.plan(config(**arg))
+        for arg in [
+            dict(user="root"),
+            dict(zone="../etc"),
+            dict(host="x\n"),
+            dict(extra="-S"),
+            dict(extra="vim;id"),
+            dict(password="a"),
+            dict(fs="tmp"),
+            dict(desktop=-1),
+        ]:
+            with self.assertRaises(ValueError):
+                e.plan(config(**arg))
+
     def test_disks(self):
-        d=dict(path='/dev/nvme0n1',size=64*1024**3,type='disk',mountpoints=[None])
+        d = dict(
+            path="/dev/nvme0n1", size=64 * 1024**3, type="disk", mountpoints=[None]
+        )
         self.assertTrue(e.eligible(d))
-        for kw in [dict(children=[1]),dict(ro=True),dict(rm=True),dict(fstype='ext4'),dict(tran='usb'),dict(mountpoints=['/']),dict(pttype='gpt'),dict(size=1)]:
-            self.assertFalse(e.eligible(d|kw))
+        for kw in [
+            dict(children=[1]),
+            dict(ro=True),
+            dict(rm=True),
+            dict(fstype="ext4"),
+            dict(tran="usb"),
+            dict(mountpoints=["/"]),
+            dict(pttype="gpt"),
+            dict(size=1),
+        ]:
+            self.assertFalse(e.eligible(d | kw))
+
     def test_guard(self):
-        with patch.object(e.os,'geteuid',return_value=1000),patch.object(e.sp,'run') as run:
-            with self.assertRaises(ValueError): e.install(config())
+        with patch.object(e.os, "geteuid", return_value=1000), patch.object(
+            e.sp, "run"
+        ) as run:
+            with self.assertRaises(ValueError):
+                e.install(config())
             run.assert_not_called()
+
     def test_simulation(self):
-        output=subprocess.check_output([sys.executable,'-I','engine.py','simulate'],input=json.dumps(config()),text=True)
-        self.assertIn('100|',output)
-        self.assertNotIn('dummy-pass',output)
+        output = subprocess.check_output(
+            [sys.executable, "-I", "engine.py", "simulate"],
+            input=json.dumps(config()),
+            text=True,
+        )
+        self.assertIn("100|", output)
+        self.assertNotIn("dummy-pass", output)
+
     def test_mock_install(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(e,'guard') as guard, patch.object(e,'online',return_value=True), patch.object(e.shutil,'which',return_value=True), patch.object(e,'report'), patch.object(e,'out',side_effect=['vda','vda','fstab','UUID']), patch.object(e,'TARGET',pathlib.Path(tmp)),patch.object(e,'LOG',tmp+'/log'),patch.object(e.sp,'run') as run:
-            def fake(argv,**kwargs):
-                if 'bootctl' in argv:
-                    for f in ['boot/EFI/BOOT/BOOTX64.EFI','boot/vmlinuz-linux','boot/initramfs-linux.img']:
-                        path=e.TARGET/f
-                        path.parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            e, "guard"
+        ) as guard, patch.object(e, "online", return_value=True), patch.object(
+            e.shutil, "which", return_value=True
+        ), patch.object(
+            e, "report"
+        ), patch.object(
+            e, "out", side_effect=["vda", "vda", "fstab", "UUID"]
+        ), patch.object(
+            e, "TARGET", pathlib.Path(tmp)
+        ), patch.object(
+            e, "LOG", tmp + "/log"
+        ), patch.object(
+            e.sp, "run"
+        ) as run:
+
+            def fake(argv, **kwargs):
+                if "bootctl" in argv:
+                    for f in [
+                        "boot/EFI/BOOT/BOOTX64.EFI",
+                        "boot/vmlinuz-linux",
+                        "boot/initramfs-linux.img",
+                    ]:
+                        path = e.TARGET / f
+                        path.parent.mkdir(parents=True, exist_ok=True)
                         path.touch()
-                return subprocess.CompletedProcess(argv,0)
-            run.side_effect=fake
+                return subprocess.CompletedProcess(argv, 0)
+
+            run.side_effect = fake
             e.install(config())
-            self.assertEqual(guard.call_count,2)
-            self.assertTrue((e.TARGET/'boot/loader/entries/arch.conf').exists())
-            self.assertNotIn('dummy-pass',(e.TARGET/'log').read_text())
-            self.assertEqual(run.call_args.args[0],('umount','-R','/mnt'))
-if __name__=='__main__':unittest.main()
+            self.assertEqual(guard.call_count, 3)
+            self.assertTrue((e.TARGET / "boot/loader/entries/arch.conf").exists())
+            self.assertNotIn("dummy-pass", (e.TARGET / "log").read_text())
+            self.assertEqual(run.call_args.args[0], ("umount", "-R", "/mnt"))
+
+    def test_password_first_char(self):
+        for secret in ("x", "", "abc:def12345", "bad\npassword"):
+            with self.assertRaises(ValueError):
+                e.plan(config(password=secret))
+
+    def test_zram_and_profiles(self):
+        p = config(
+            swap="ZRAM",
+            profile="Developer",
+            graphics="AMD",
+            tools=True,
+            ssh=True,
+            shell="fish",
+            bluetooth=True,
+            firewall=True,
+        )
+        self.assertTrue(
+            {
+                "ufw",
+                "openssh",
+                "bluez",
+                "open-vm-tools",
+                "docker",
+                "fish",
+                "vulkan-radeon",
+                "zram-generator",
+            }
+            <= set(e.plan(p)[1])
+        )
+        self.assertNotIn("swap", e.layout(p)[1])
+
+    def test_encryption(self):
+        p = config(crypto=True, unlock="unlock-private!", swap="ZRAM")
+        text, packages, _ = e.plan(p)
+        self.assertNotIn(p["unlock"], text)
+        self.assertIn("cryptsetup", packages)
+        for kw in [dict(swap="2 GiB"), dict(split=True), dict(unlock="short")]:
+            with self.assertRaises(ValueError):
+                e.plan(p | kw)
+
+    def test_invalid_layout(self):
+        for kw in [
+            dict(bios=True, loader="systemd-boot"),
+            dict(swap="10"),
+            dict(alongside=True),
+            dict(split=True, root_size="60", home_fs="ext4"),
+            dict(split=True, root_size="4", home_fs="xfs"),
+            dict(split=True, root_size="30", home_fs="/etc"),
+        ]:
+            with self.assertRaises(ValueError):
+                e.plan(config(**kw))
+
+    def test_nvme(self):
+        p = config(
+            label="/dev/nvme0n1 64 GiB blank TEST",
+            bios=True,
+            split=True,
+            root_size="32",
+            home_fs="xfs",
+            swap="2 GiB",
+        )
+        loader, dev, _, _ = e.layout(p)
+        self.assertEqual(loader, "GRUB")
+        self.assertEqual(dev["home"], "/dev/nvme0n1p5")
+
+    def test_gpt_tail_guard(self):
+        t = dict(
+            label="gpt",
+            device="/dev/sda",
+            sectorsize=512,
+            unit="sectors",
+            firstlba=2048,
+            lastlba=200000000,
+            partitions=[dict(node="/dev/sda1", start=2048, size=3000000)],
+        )
+        cap, tag = e.free_tail(t)
+        self.assertGreater(cap, 32)
+        self.assertNotEqual(tag, e.free_tail(t | dict(id="new"))[1])
+        for bad in [
+            dict(lastlba=8000000),
+            dict(label="dos"),
+            dict(partitions=[]),
+            dict(partitions=[dict(node="/dev/sda3", start=2048, size=1)]),
+        ]:
+            with self.assertRaises(ValueError):
+                e.free_tail(t | bad)
+
+    @unittest.skipUnless(e.shutil.which("sfdisk"), "sfdisk missing")
+    def test_image_partitions(self):
+        # Sparse regular files only. No loop devices or physical disks.
+        for mode in ("bios", "uefi", "encrypted", "home", "alongside"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                name = str(pathlib.Path(tmp) / "test.img")
+                with open(name, "wb") as f:
+                    f.truncate(80 * 1024**3)
+                args = [
+                    "sfdisk",
+                    "--lock=yes",
+                    "--wipe",
+                    "never",
+                    "--wipe-partitions",
+                    "never",
+                ]
+                extra = {}
+
+                def write(cmd, script):
+                    subprocess.run(
+                        cmd + [name],
+                        input=script,
+                        text=True,
+                        capture_output=True,
+                        check=True,
+                    )
+
+                if mode == "alongside":
+                    write(args, "label: gpt\nsize=8GiB,type=L\n")
+                    with open(name, "r+b") as f:
+                        f.seek(2 * 1024**2)
+                        f.write(b"keep-me")
+                    old = e.table(name)
+                    cap, tag = e.free_tail(old)
+                    extra = dict(alongside=True, label=f"{name} {cap} GiB {tag} TEST")
+                    args += ["--append"]
+                if mode == "bios":
+                    extra.update(bios=True)
+                if mode == "encrypted":
+                    extra.update(crypto=True, unlock="sample-unlock")
+                if mode in ("home", "alongside"):
+                    extra.update(
+                        split=True, home_fs="btrfs", root_size="32", swap="4 GiB"
+                    )
+                _, dev, script, _ = e.layout(config(**extra))
+                write(args + ["--no-act"], script)
+                write(args, script)
+                parts = e.table(name)["partitions"]
+                if mode == "alongside":
+                    self.assertEqual(parts[:1], old["partitions"])
+                    with open(name, "rb") as f:
+                        f.seek(2 * 1024**2)
+                        self.assertEqual(f.read(7), b"keep-me")
+                    self.assertEqual([x["node"] for x in parts[1:]], list(dev.values()))
+                self.assertEqual(len(parts), len(dev) + int(mode == "alongside"))
+                for a, b in zip(parts, parts[1:]):
+                    self.assertLessEqual(a["start"] + a["size"], b["start"])
+
+
+if __name__ == "__main__":
+    unittest.main()

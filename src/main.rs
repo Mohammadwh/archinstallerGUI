@@ -11,6 +11,8 @@ fn backend() -> Command {
     let mut c = Command::new("python3");
     c.env_remove("LD_LIBRARY_PATH")
         .env_remove("FONTCONFIG_FILE")
+        .env_remove("XKB_CONFIG_ROOT")
+        .env_remove("LIBINPUT_QUIRKS_DIR")
         .arg("-I")
         .arg(std::env::current_exe().unwrap().with_file_name("engine.py"));
     c
@@ -25,12 +27,22 @@ fn strings(items: Vec<String>) -> ModelRc<SharedString> {
 }
 fn scan(u: &Setup) {
     u.set_disk(-1);
+    u.set_confirm("".into());
     u.set_note("".into());
+    u.set_disks(strings(Vec::new()));
     let o = backend()
         .arg(if u.get_live() { "scan" } else { "demo" })
-        .output()
-        .unwrap();
+        .arg(if u.get_alongside() { "append" } else { "blank" })
+        .output();
+    let Ok(o) = o else {
+        u.set_note("Cannot start the storage scanner.".into());
+        return;
+    };
     let v: Value = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
+    u.set_sizes(ModelRc::new(slint::VecModel::from(
+        serde_json::from_value::<Vec<i32>>(v["sizes"].clone()).unwrap_or_default(),
+    )));
+    u.set_bios(v["bios"] == true);
     u.set_disks(strings(
         serde_json::from_value(v["labels"].clone()).unwrap_or_default(),
     ));
@@ -55,7 +67,36 @@ fn plan(u: &Setup) -> Value {
         .get_disks()
         .row_data(u.get_disk() as usize)
         .unwrap_or_default();
-    json!({"label":label.as_str(),"desktop":u.get_desktop(),"kernel":u.get_kernel().as_str(),"fs":u.get_fs().as_str(),"browser":u.get_browser().as_str(),"zone":u.get_zone().as_str(),"locale":u.get_locale().as_str(),"keyboard":u.get_keyboard().as_str(),"apps":u.get_picks().iter().collect::<Vec<_>>(),"extra":u.get_extra().as_str(),"user":u.get_login().as_str(),"host":u.get_host().as_str(),"password":u.get_pass().as_str(),"confirm":u.get_confirm().as_str()})
+    json!({"alongside":u.get_alongside(),
+        "bios":u.get_bios(),
+        "split":u.get_split_home(),
+        "root_size":u.get_root_size().as_str(),
+        "home_fs":u.get_home_fs().as_str(),
+        "swap":u.get_swap().as_str(),
+        "crypto":u.get_crypto(),
+        "unlock":if u.get_crypto(){u.get_unlock()}else{SharedString::default()}.as_str(),
+        "loader":u.get_loader().as_str(),
+        "shell":u.get_shell().as_str(),
+        "profile":u.get_profile().as_str(),
+        "graphics":u.get_graphics().as_str(),
+        "bluetooth":u.get_bluetooth(),
+        "ssh":u.get_ssh(),
+        "firewall":u.get_firewall(),
+        "tools":u.get_tools(),
+        "label":label.as_str(),
+        "desktop":u.get_desktop(),
+        "kernel":u.get_kernel().as_str(),
+        "fs":u.get_fs().as_str(),
+        "browser":u.get_browser().as_str(),
+        "zone":u.get_zone().as_str(),
+        "locale":u.get_locale().as_str(),
+        "keyboard":u.get_keyboard().as_str(),
+        "apps":u.get_picks().iter().collect::<Vec<_>>(),
+        "extra":u.get_extra().as_str(),
+        "user":u.get_login().as_str(),
+        "host":u.get_host().as_str(),
+        "password":u.get_pass().as_str(),
+        "confirm":u.get_confirm().as_str()})
 }
 fn start(u: &Setup, p: Value) {
     let weak = u.as_weak();
@@ -64,6 +105,8 @@ fn start(u: &Setup, p: Value) {
     u.set_progress("Checking the installation plan…".into());
     u.set_pass("".into());
     u.set_repeat_pass("".into());
+    u.set_unlock("".into());
+    u.set_again("".into());
     std::thread::spawn(move || {
         let result = (|| -> Result<(), String> {
             let mut child = backend()
@@ -124,12 +167,58 @@ fn advance(u: &Setup) -> Result<(), String> {
     if n == 2 && u.get_disk() < 0 {
         return Err("Select a blank disk first.".into());
     }
+    if n == 2 {
+        let cap = u.get_sizes().row_data(u.get_disk() as usize).unwrap_or(0);
+        let swap = u
+            .get_swap()
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .parse::<i32>()
+            .unwrap_or(0);
+        if u.get_bios() && u.get_loader() == "systemd-boot" {
+            return Err("BIOS needs GRUB. Choose Auto or GRUB.".into());
+        }
+        if u.get_crypto() && swap > 0 {
+            return Err("Choose ZRAM or None for encrypted root.".into());
+        }
+        let available = cap - 2 - swap;
+        if available < 24 {
+            return Err("Leave at least 24 GiB for root. Reduce swap.".into());
+        }
+        if u.get_split_home() {
+            let size = u.get_root_size().parse::<i32>().unwrap_or(0);
+            if available < 28 {
+                return Err("Reduce swap or use Automatic.".into());
+            }
+            if size < 24 || size > available - 4 {
+                return Err(format!(
+                    "Root size must be 24–{} GiB, leaving room for /home.",
+                    available - 4
+                ));
+            }
+        }
+        u.set_protect_tab(false);
+    }
     if n == 3 && u.get_desktop() == 3 && !u.get_luma() {
         return Err("LUMA needs a local source tree. See README for LUMA_SOURCE.".into());
     }
     if n == 5 {
+        if u.get_pass().contains(':') {
+            u.set_protect_tab(false);
+            return Err("Do not use a colon in the account password.".into());
+        }
+        if u.get_pass().chars().count() < 10 {
+            u.set_protect_tab(false);
+            return Err("Type at least 10 characters for your account.".into());
+        }
         if u.get_pass() != u.get_repeat_pass() {
+            u.set_protect_tab(false);
             return Err("Passwords do not match.".into());
+        }
+        if u.get_crypto() && (u.get_unlock().len() < 12 || u.get_unlock() != u.get_again()) {
+            u.set_protect_tab(true);
+            return Err("Enter the same disk passphrase twice (at least 12 characters).".into());
         }
         let mut c = backend()
             .arg("review")
@@ -151,11 +240,19 @@ fn advance(u: &Setup) -> Result<(), String> {
     }
     if n == 6 {
         let p = plan(u);
-        if u.get_live()
-            && Some(u.get_confirm().as_str())
-                != p["label"].as_str().unwrap_or("").split_whitespace().next()
-        {
-            return Err("Enter the exact disk path shown above.".into());
+        let disk = p["label"]
+            .as_str()
+            .unwrap_or("")
+            .split_whitespace()
+            .next()
+            .unwrap_or("");
+        let required = if u.get_alongside() {
+            format!("ADD {disk}")
+        } else {
+            disk.to_string()
+        };
+        if u.get_live() && (disk.is_empty() || u.get_confirm().as_str() != required) {
+            return Err(format!("Type {required} to confirm this disk."));
         }
         start(u, p);
     } else {
@@ -199,6 +296,21 @@ fn main() -> Result<(), slint::PlatformError> {
         zones.extend(v);
     }
     u.set_zones(strings(zones));
+    u.on_disk_title(|text| {
+        let mut words = text.split_whitespace().collect::<Vec<_>>();
+        if words.get(3).is_some_and(|tag| tag.starts_with("GPT+")) {
+            words[3] = "free";
+        }
+        words.join("  ").into()
+    });
+    let weak = u.as_weak();
+    u.on_change_mode(move || {
+        if let Some(u) = weak.upgrade() {
+            u.set_alongside(!u.get_alongside());
+            u.set_confirm("".into());
+            scan(&u);
+        }
+    });
     scan(&u);
     let w = u.as_weak();
     u.on_refresh(move || scan(&w.unwrap()));
@@ -226,9 +338,23 @@ fn main() -> Result<(), slint::PlatformError> {
         u.show()?;
         w.set_size(slint::PhysicalSize::new(width as _, height as _));
         u.set_login("alex".into());
-        u.set_pass("sample12345".into());
+        if width != 1440 || height != 900 {
+            u.set_pass("sample12345".into());
+        }
         u.set_repeat_pass(u.get_pass());
+        if args.iter().any(|a| a == "append") {
+            u.invoke_change_mode();
+        }
         u.set_disk(0);
+        if args.iter().any(|a| a == "split") {
+            u.set_split_home(true);
+            u.set_swap("4 GiB".into());
+        }
+        if args.iter().any(|a| a == "encrypted") {
+            u.set_crypto(true);
+            u.set_unlock("testonly-12345".into());
+            u.set_again(u.get_unlock());
+        }
         for i in 0..7 {
             assert_eq!(u.get_page(), i);
             let mut b = vec![slint::Rgb8Pixel::default(); width * height];
@@ -236,6 +362,34 @@ fn main() -> Result<(), slint::PlatformError> {
             w.draw_if_needed(|r| {
                 r.render(&mut b, width);
             });
+            if i == 5 && width == 1440 && height == 900 {
+                use slint::platform::{PointerEventButton as Btn, WindowEvent as Ev};
+                for y in if u.get_crypto() {
+                    [545., 617.]
+                } else {
+                    [520., 592.]
+                } {
+                    let position = slint::LogicalPosition::new(415., y);
+                    w.dispatch_event(Ev::PointerPressed {
+                        position,
+                        button: Btn::Left,
+                    });
+                    w.dispatch_event(Ev::PointerReleased {
+                        position,
+                        button: Btn::Left,
+                    });
+                    for c in "q\u{8}1a!bcD12345".chars() {
+                        let text: SharedString = c.to_string().into();
+                        w.dispatch_event(Ev::KeyPressed { text: text.clone() });
+                        w.dispatch_event(Ev::KeyReleased { text });
+                        w.draw_if_needed(|r| {
+                            r.render(&mut b, width);
+                        });
+                    }
+                }
+                assert_eq!(u.get_pass().as_str(), "1a!bcD12345");
+                assert_eq!(u.get_repeat_pass(), u.get_pass());
+            }
             let mut f =
                 std::io::BufWriter::new(std::fs::File::create(format!("page{i}.ppm")).unwrap());
             writeln!(f, "P6\n{width} {height}\n255").unwrap();

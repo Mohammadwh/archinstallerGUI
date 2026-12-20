@@ -1,162 +1,770 @@
 """Arch Setup. No changes without the explicit install verb on an Arch live system."""
+
 import json, os, re, shutil, subprocess as sp, sys, time
 from pathlib import Path
 
-LOG = '/run/arch-setup-install.log'
-TARGET = Path('/mnt')
-SOURCE = Path(os.environ.get('LUMA_SOURCE','/run/luma-engine'))
-DEMO = '/dev/vda    64 GiB    Virtual SSD    DEMO'
+LOG = "/run/arch-setup-install.log"
+TARGET = Path("/mnt")
+SOURCE = Path(os.environ.get("LUMA_SOURCE", "/run/luma-engine"))
+DEMO = "/dev/vda    64 GiB    Virtual SSD    DEMO"
 DESKTOP = [
- ('KDE Plasma','plasma-meta konsole dolphin sddm','sddm'),
- ('GNOME','gnome-shell gnome-session gnome-control-center gnome-console nautilus gdm','gdm'),
- ('Hyprland','hyprland kitty dolphin wofi waybar xdg-desktop-portal-hyprland sddm','sddm'),
- ('LUMA (finish at first login)','git',''),
- ('Console','', '')]
-APPS = 'git code docker vlc blender gimp krita libreoffice-fresh thunderbird obs-studio telegram-desktop flatpak'.split()
-def check(ok,msg):
-    if not ok: raise ValueError(msg)
+    ("KDE Plasma", "plasma-meta konsole dolphin sddm", "sddm"),
+    (
+        "GNOME",
+        "gnome-shell gnome-session gnome-control-center gnome-console nautilus gdm",
+        "gdm",
+    ),
+    (
+        "Hyprland",
+        "hyprland kitty dolphin wofi waybar xdg-desktop-portal-hyprland sddm",
+        "sddm",
+    ),
+    ("LUMA (finish at first login)", "git", ""),
+    ("Console", "", ""),
+]
+APPS = "git code docker vlc blender gimp krita libreoffice-fresh thunderbird obs-studio telegram-desktop flatpak".split()
+
+
+def check(ok, msg):
+    if not ok:
+        raise ValueError(msg)
+
+
 def out(*args):
-    return sp.check_output(args,text=True,stderr=sp.PIPE).strip()
+    return sp.check_output(args, text=True, stderr=sp.PIPE).strip()
+
+
 def online():
-    return sp.run(['curl','-fsS','--max-time','6','-o','/dev/null','https://archlinux.org/'],stderr=sp.DEVNULL).returncode==0
+    return (
+        sp.run(
+            [
+                "curl",
+                "-fsS",
+                "--max-time",
+                "6",
+                "-o",
+                "/dev/null",
+                "https://archlinux.org/",
+            ],
+            stderr=sp.DEVNULL,
+        ).returncode
+        == 0
+    )
+
+
 def eligible(d):
-    return (d['type']=='disk' and re.fullmatch(r'/dev/(?:sd[a-z]+|vd[a-z]+|nvme\d+n\d+)',d['path'])
-        and not any(d.get(k) for k in ('rm','ro','fstype','pttype','children'))
-        and d.get('tran')!='usb' and not any(d['mountpoints']) and d['size']>=32*1024**3)
-def disks():
-    data=json.loads(out('lsblk','-Jb','-o','PATH,TYPE,MODEL,SERIAL,MAJ:MIN,SIZE,RO,RM,TRAN,FSTYPE,PTTYPE,MOUNTPOINTS'))
-    for d in data['blockdevices']:
-        if not eligible(d): continue
-        dev=d['path']
-        if any((Path('/sys/class/block')/Path(dev).name/'holders').iterdir()): continue
-        if out('wipefs','-n','-O','TYPE','-i',dev): continue
-        yield f"{dev}    {d['size']//1024**3} GiB    {d['model'] or 'Disk'}    {d['serial'] or d['maj:min']}"
+    return (
+        d["type"] == "disk"
+        and re.fullmatch(r"/dev/(?:sd[a-z]+|vd[a-z]+|nvme\d+n\d+)", d["path"])
+        and not any(d.get(k) for k in ("rm", "ro", "fstype", "pttype", "children"))
+        and d.get("tran") != "usb"
+        and not any(d["mountpoints"])
+        and d["size"] >= 32 * 1024**3
+    )
+
+
+def table(dev):
+    return json.loads(out("sfdisk", "--json", dev))["partitiontable"]
+
+
+def partprefix(dev):
+    return dev + ("p" if dev[-1].isdigit() else "")
+
+
+def free_tail(t):
+    parts = t["partitions"]
+    sector = t["sectorsize"]
+    check(
+        t["label"] == "gpt"
+        and t["unit"] == "sectors"
+        and sector in (512, 4096)
+        and 1 <= len(parts) <= 123,
+        "Unsupported partition table",
+    )
+    prefix = partprefix(t["device"])
+    end = t["firstlba"]
+    for i, part in enumerate(parts, 1):
+        check(
+            part["node"] == prefix + str(i)
+            and part["start"] >= end
+            and part["size"] > 0,
+            "Only sequential GPT layouts are supported",
+        )
+        end = part["start"] + part["size"]
+    align = 1048576 // sector
+    start = ((end + align - 1) // align) * align
+    cap = (t["lastlba"] + 1 - start) * sector // (1024**3)
+    check(cap >= 32, "Need at least 32 GiB of trailing unallocated space")
+    import hashlib
+
+    tag = hashlib.sha256(json.dumps(t, sort_keys=True).encode()).hexdigest()[:16]
+    return cap, f"GPT+{len(parts)}@{start}#{tag}"
+
+
+def idle(d):
+    if any(d.get("mountpoints", [])) or d.get("ro") or d.get("rm"):
+        return False
+    if any((Path("/sys/class/block") / Path(d["path"]).name / "holders").iterdir()):
+        return False
+    return True
+
+
+def disks(append=False):
+    data = json.loads(
+        out(
+            "lsblk",
+            "-Jb",
+            "-o",
+            "NAME,PATH,TYPE,MODEL,SERIAL,MAJ:MIN,SIZE,RO,RM,TRAN,FSTYPE,PTTYPE,MOUNTPOINTS",
+        )
+    )
+    for d in data["blockdevices"]:
+        dev = d["path"]
+        if not eligible(d | dict(children=[], pttype=None) if append else d):
+            continue
+        if not idle(d):
+            continue
+        if append:
+            if (
+                d.get("pttype") != "gpt"
+                or not d.get("children")
+                or not all(
+                    c["type"] == "part" and not c.get("children") and idle(c)
+                    for c in d["children"]
+                )
+            ):
+                continue
+            try:
+                t = table(dev)
+                if len(t["partitions"]) != len(d["children"]) or t["device"] != dev:
+                    continue
+                capacity, tag = free_tail(t)
+            except (ValueError, KeyError, OSError, sp.CalledProcessError):
+                continue
+        else:
+            if out("wipefs", "-n", "-O", "TYPE", "-i", dev):
+                continue
+            capacity = d["size"] // 1024**3
+            tag = "blank"
+        yield f"{dev}    {capacity} GiB    {tag}    {(d['model'] or 'Disk').strip()}    {d['serial'] or d['maj:min']}"
+
+
+def layout(p):
+    tokens = p["label"].split()
+    check(
+        len(tokens) >= 3 and tokens[1].isdigit() and tokens[2] == "GiB",
+        "Missing disk capacity",
+    )
+    cap = int(tokens[1])
+    check(cap >= 32, "Use a disk of at least 32 GiB")
+    bios = p.get("bios", False)
+    loader = p.get("loader", "Auto")
+    if loader == "Auto":
+        loader = "GRUB" if bios else "systemd-boot"
+    check(
+        loader in ("systemd-boot", "GRUB") and (not bios or loader == "GRUB"),
+        "Use GRUB on BIOS",
+    )
+    swap = p.get("swap", "None")
+    check(swap in ("None", "ZRAM", "2 GiB", "4 GiB", "8 GiB", "16 GiB"), "Invalid swap")
+    sw = int(swap.split()[0]) if swap.endswith(" GiB") else 0
+    encrypted = p.get("crypto", False)
+    split = p.get("split", False)
+    if encrypted:
+        check(
+            not split and not sw,
+            "Encrypted installs require a single root with no disk swap.",
+        )
+        check(
+            re.fullmatch(r"[ -~]{12,256}", p.get("unlock", "")),
+            "Use 12–256 printable ASCII characters for the disk passphrase.",
+        )
+    room = cap - 2 - sw
+    check(room >= 24, "Not enough space for root")
+    if split:
+        check(
+            re.fullmatch(r"[0-9]{1,7}", str(p.get("root_size", ""))),
+            "Enter an integer root size",
+        )
+        size = int(p["root_size"])
+        check(
+            24 <= size <= room - 4, "Leave at least 24 GiB for root and 4 GiB for home"
+        )
+        check(p.get("home_fs") in ("ext4", "btrfs", "xfs"), "Invalid home filesystem")
+    parts = []
+    if bios:
+        parts.append(("bios", "2MiB", "21686148-6449-6E6F-744E-656564454649"))
+    parts.append(("boot", "1GiB", "L" if bios else "U"))
+    if sw:
+        parts.append(("swap", f"{sw}GiB", "S"))
+    parts.append(
+        (
+            "root",
+            f"{size}GiB" if split else "",
+            "CA7D7CCB-63ED-4C53-861C-1742536059CC" if encrypted else "L",
+        )
+    )
+    if split:
+        parts.append(("home", "", "L"))
+    script = "label: gpt\n" + "".join(
+        (f"size={size}," if size else "") + f'type={kind},name="arch-{role}"\n'
+        for role, size, kind in parts
+    )
+    disk = tokens[0]
+    prefix = partprefix(disk)
+    offset = 0
+    if p.get("alongside"):
+        tag = re.fullmatch(r"GPT[+](\d+)@(\d+)#[a-f0-9]{16}", tokens[3])
+        check(tag and not bios, "Appending requires an eligible UEFI GPT disk")
+        offset, start = map(int, tag.groups())
+        check(1 <= offset <= 123 and start > 0, "Invalid GPT range")
+        script = f"start={start}," + script.split("\n", 1)[1]
+    else:
+        check(not tokens[3].startswith("GPT+"), "Choose free space mode")
+    devices = {
+        role: prefix + str(i + offset) for i, (role, _, _) in enumerate(parts, 1)
+    }
+    fmt = {
+        "root": ("LUKS2 → " if encrypted else "") + p["fs"],
+        "boot": "ext4" if bios else "FAT32",
+        "home": p.get("home_fs"),
+        "swap": "swap",
+        "bios": "GRUB",
+    }
+    lines = ["GPT   /   " + ("BIOS" if bios else "UEFI") + "   /   " + loader]
+    if offset:
+        lines.append(
+            f"Append after partition {offset}. No resizing. New EFI boot entry."
+        )
+    for role, amount, _ in parts:
+        lines.append(
+            f"{devices[role]}   {role}   {amount or 'remainder'}   {fmt[role]}"
+        )
+    if swap == "ZRAM":
+        lines.append("ZRAM   /   up to 4 GiB compressed swap")
+    return loader, devices, script, "\n".join(lines)
+
+
+PROFILES = {
+    "Custom": "",
+    "Developer": "git code base-devel docker python",
+    "Office": "libreoffice-fresh thunderbird hunspell",
+    "Creator": "gimp krita blender obs-studio",
+    "Gaming": "lutris gamemode mangohud gamescope",
+}
+DRIVERS = {
+    "Auto": "",
+    "Intel": "vulkan-intel intel-media-driver",
+    "AMD": "vulkan-radeon",
+    "NVIDIA open": "nvidia-open-dkms nvidia-utils",
+    "Mesa": "mesa",
+}
+SERVICES = {
+    "bluetooth": ("bluez bluez-utils", "bluetooth"),
+    "firewall": ("ufw", "ufw"),
+    "ssh": ("openssh", "sshd"),
+    "tools": ("open-vm-tools", "vmtoolsd"),
+}
+
+
+def options(p):
+    shell = p.get("shell", "bash")
+    gfx = p.get("graphics", "Auto")
+    if gfx == "Auto" and p["desktop"] != 4:
+        vendors = set()
+        for d in Path("/sys/bus/pci/devices").glob("*"):
+            try:
+                if (d / "class").read_text().startswith("0x03"):
+                    vendors.add((d / "vendor").read_text().strip())
+            except OSError:
+                pass
+        gfx = (
+            "AMD" if "0x1002" in vendors else "Intel" if "0x8086" in vendors else "Mesa"
+        )
+    profile = p.get("profile", "Custom")
+    check(
+        shell in ["bash", "zsh", "fish"] and profile in PROFILES and gfx in DRIVERS,
+        "Invalid software options",
+    )
+    packages = [shell] + PROFILES[profile].split() + DRIVERS[gfx].split()
+    if gfx == "NVIDIA open":
+        packages.append(p["kernel"] + "-headers")
+    if p.get("swap") == "ZRAM":
+        packages.append("zram-generator")
+    if p.get("crypto"):
+        packages.append("cryptsetup")
+    if p.get("split"):
+        packages.append(
+            {"ext4": "e2fsprogs", "btrfs": "btrfs-progs", "xfs": "xfsprogs"}[
+                p["home_fs"]
+            ]
+        )
+    for key, (pkgs, _) in SERVICES.items():
+        if p.get(key):
+            packages += pkgs.split()
+    return packages
+
+
 def plan(p):
-    check(p['kernel'] in ('linux','linux-lts','linux-zen','linux-hardened'),'Invalid kernel')
-    check(p['fs'] in ('ext4','xfs','btrfs'),'Invalid filesystem')
-    check(p['locale'] in 'en_US en_GB fa_IR de_DE fr_FR es_ES it_IT tr_TR ja_JP'.split(),'Invalid locale')
-    check(p['keyboard'] in 'us uk de fr es it'.split(),'Invalid keyboard')
-    z=p['zone']
-    check(re.fullmatch(r'[A-Za-z0-9_+/-]+',z) and not z.startswith('/') and (Path('/usr/share/zoneinfo')/z).is_file(),'Unknown time zone')
-    check(re.fullmatch('[a-z_][a-z0-9_-]{0,30}',p['user']) and p['user'] not in ('root','daemon','bin','nobody','systemd','dbus','ftp','http','mail','polkitd','git'),'Choose a non-system username using lowercase letters, digits, _ or -.')
-    check(re.fullmatch('[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?',p['host']),'Enter a valid computer name.')
-    check(10<=len(p['password'])<=256 and not re.search(r'[\x00-\x1f:]',p['password']),'Use 10–256 characters without colons or control characters.')
-    check(p['browser'] in ('None','Firefox','Chromium','Vivaldi','Falkon'),'Invalid browser')
-    check(p['desktop'] in range(5) and len(p['apps'])==len(APPS),'Invalid selection')
-    title,pkgs,dm=DESKTOP[p['desktop']]
-    extras=p['extra'].split()
-    check(len(extras)<=80 and all(re.fullmatch('[a-z0-9][a-z0-9@+._-]{0,100}',x) for x in extras),'Use official package names separated by spaces.')
-    apps=[a for a,b in zip(APPS,p['apps']) if b]+extras
-    if p['browser']!='None': apps.append(p['browser'].lower())
-    packages=['base',p['kernel'],'linux-firmware','sudo','networkmanager','mkinitcpio','dosfstools',{'ext4':'e2fsprogs','btrfs':'btrfs-progs','xfs':'xfsprogs'}[p['fs']]]
-    if p['desktop']!=4: packages+='mesa pipewire-audio pipewire-pulse wireplumber ttf-dejavu noto-fonts'.split()
-    cpu=Path('/proc/cpuinfo').read_text()
-    if 'GenuineIntel' in cpu: packages.append('intel-ucode')
-    if 'AuthenticAMD' in cpu: packages.append('amd-ucode')
-    summary=(f"{p['label']}\nGPT   /   1 GiB EFI   /   {p['fs']} root   /   systemd-boot\n\n"
+    check(
+        p["kernel"] in ("linux", "linux-lts", "linux-zen", "linux-hardened"),
+        "Invalid kernel",
+    )
+    check(p["fs"] in ("ext4", "xfs", "btrfs"), "Invalid filesystem")
+    check(
+        p["locale"] in "en_US en_GB fa_IR de_DE fr_FR es_ES it_IT tr_TR ja_JP".split(),
+        "Invalid locale",
+    )
+    check(p["keyboard"] in "us uk de fr es it".split(), "Invalid keyboard")
+    z = p["zone"]
+    check(
+        re.fullmatch(r"[A-Za-z0-9_+/-]+", z)
+        and not z.startswith("/")
+        and (Path("/usr/share/zoneinfo") / z).is_file(),
+        "Unknown time zone",
+    )
+    check(
+        re.fullmatch("[a-z_][a-z0-9_-]{0,30}", p["user"])
+        and p["user"]
+        not in (
+            "root",
+            "daemon",
+            "bin",
+            "nobody",
+            "systemd",
+            "dbus",
+            "ftp",
+            "http",
+            "mail",
+            "polkitd",
+            "git",
+        ),
+        "Choose a non-system username using lowercase letters, digits, _ or -.",
+    )
+    check(
+        re.fullmatch("[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", p["host"]),
+        "Enter a valid computer name.",
+    )
+    check(
+        10 <= len(p["password"]) <= 256
+        and not re.search(r"[\x00-\x1f:]", p["password"]),
+        "Use 10–256 characters without colons or control characters.",
+    )
+    check(
+        p["browser"] in ("None", "Firefox", "Chromium", "Vivaldi", "Falkon"),
+        "Invalid browser",
+    )
+    check(len(p["label"].split()) >= 4, "Select a valid disk")
+    check(p["desktop"] in range(5) and len(p["apps"]) == len(APPS), "Invalid selection")
+    title, pkgs, dm = DESKTOP[p["desktop"]]
+    extras = p["extra"].split()
+    check(
+        len(extras) <= 80
+        and all(re.fullmatch("[a-z0-9][a-z0-9@+._-]{0,100}", x) for x in extras),
+        "Use official package names separated by spaces.",
+    )
+    apps = [a for a, b in zip(APPS, p["apps"]) if b] + extras
+    if p["browser"] != "None":
+        apps.append(p["browser"].lower())
+    packages = [
+        "base",
+        p["kernel"],
+        "linux-firmware",
+        "sudo",
+        "networkmanager",
+        "mkinitcpio",
+        "dosfstools",
+        {"ext4": "e2fsprogs", "btrfs": "btrfs-progs", "xfs": "xfsprogs"}[p["fs"]],
+    ]
+    if p["desktop"] != 4:
+        packages += "mesa pipewire-audio pipewire-pulse wireplumber ttf-dejavu noto-fonts".split()
+    cpu = Path("/proc/cpuinfo").read_text()
+    if "GenuineIntel" in cpu:
+        packages.append("intel-ucode")
+    if "AuthenticAMD" in cpu:
+        packages.append("amd-ucode")
+    loader, _, _, description = layout(p)
+    packages += options(p)
+    if loader == "GRUB":
+        packages += ["grub", "e2fsprogs"]
+    services = ", ".join([key for key in SERVICES if p.get(key)]) or "defaults"
+    display = re.sub(r"GPT[+]\d+@\d+#[0-9a-f]{16}", "free", p["label"])
+    summary = (
+        f"{display}\n{description}\n\n"
         f"{p['user']}@{p['host']}     •     {p['zone']}     •     {p['locale']}     •     {p['keyboard']}\n"
-        f"{title}     •     {p['kernel']}\n\nPackages\n"+', '.join(dict.fromkeys(packages+pkgs.split()+apps)))
-    return summary,list(dict.fromkeys(packages+pkgs.split()+apps)),dm
-def report(i,msg):
-    print(str(i)+'|'+msg.replace('\n',' '),flush=True)
+        f"{title}     •     {p['kernel']}    •    {services}\n\nPackages\n"
+        + ", ".join(dict.fromkeys(packages + pkgs.split() + apps))
+    )
+    return summary, list(dict.fromkeys(packages + pkgs.split() + apps)), dm
+
+
+def report(i, msg):
+    print(str(i) + "|" + msg.replace("\n", " "), flush=True)
+
+
 def guard(p):
-    check(os.geteuid()==0 and Path('/run/archiso').is_dir() and Path('/etc/arch-release').exists(),'Use the official Arch live ISO.')
-    check(Path('/sys/firmware/efi/efivars').is_dir(),'Boot the ISO in UEFI mode.')
-    secure=list(Path('/sys/firmware/efi/efivars').glob('SecureBoot-*'))
-    check(not secure or secure[0].read_bytes()[-1]==0,'Secure Boot is unsupported.')
-    check(p['label'] in list(disks()) and p['confirm']==p['label'].split()[0],'Disk identity changed or confirmation missing.')
-    check(TARGET.is_dir() and not TARGET.is_mount() and not TARGET.is_symlink() and not any(TARGET.iterdir()),'/mnt must be empty and unmounted.')
-    if p['desktop']==3: check((SOURCE/'scripts/install-arch.sh').is_file(),'LUMA source missing.')
+    check(
+        os.geteuid() == 0
+        and Path("/run/archiso").is_dir()
+        and Path("/etc/arch-release").exists(),
+        "Use the official Arch live ISO.",
+    )
+    check(
+        p.get("bios", False) == (not Path("/sys/firmware/efi").is_dir()),
+        "Firmware changed. Refresh storage.",
+    )
+    secure = list(Path("/sys/firmware/efi/efivars").glob("SecureBoot-*"))
+    check(not secure or secure[0].read_bytes()[-1] == 0, "Secure Boot is unsupported.")
+    append = p.get("alongside", False)
+    check(
+        p["label"] in list(disks(append))
+        and p["confirm"] == ("ADD " if append else "") + p["label"].split()[0],
+        "Disk identity changed or confirmation missing.",
+    )
+    check(
+        TARGET.is_dir()
+        and not TARGET.is_mount()
+        and not TARGET.is_symlink()
+        and not any(TARGET.iterdir()),
+        "/mnt must be empty and unmounted.",
+    )
+    if p["desktop"] == 3:
+        check((SOURCE / "scripts/install-arch.sh").is_file(), "LUMA source missing.")
+
+
 def install(p):
-    _,packages,dm=plan(p)
+    _, packages, dm = plan(p)
     guard(p)
-    disk=p['confirm']
-    prefix=disk+('p' if disk[-1].isdigit() else '')
-    esp,root=prefix+'1',prefix+'2'
-    fs=p['fs']
-    for cmd in ['sfdisk','mkfs.fat','mkfs.'+fs,'mount','umount','pacstrap','arch-chroot','genfstab','udevadm','pacman','blkid']:
-        check(shutil.which(cmd),'Missing live tool '+cmd)
-    check(online(),'Cannot reach archlinux.org.')
-    with open(LOG,'a',encoding='utf8') as log:
-        def run(*args,data=None):
-            log.write('> '+' '.join(args)+'\n');log.flush()
-            check(sp.run(args,input=data,text=True,stdout=log,stderr=log).returncode==0,'Failed: '+' '.join(args)+' | See /run/arch-setup-install.log')
-        def ch(*args,**kw):run('arch-chroot','/mnt',*args,**kw)
-        def write(path,s,mode=0o644):
-            f=TARGET/path
-            f.parent.mkdir(parents=True,exist_ok=True)
-            f.write_text(s+'\n')
+    disk = p["label"].split()[0]
+    append = p.get("alongside", False)
+    loader, devices, script, _ = layout(p)
+    bios = p.get("bios", False)
+    esp, root = devices["boot"], devices["root"]
+    encrypted = p.get("crypto", False)
+    mapper = "archsetup_root"
+    if encrypted:
+        check(not Path("/dev/mapper/" + mapper).exists(), "Mapping already exists")
+    needed = ["mkfs.ext4"] if bios else []
+    if encrypted:
+        needed += ["cryptsetup"]
+    if append:
+        needed.append("efibootmgr")
+        check(
+            Path("/sys/firmware/efi/efivars").is_mount()
+            and os.access("/sys/firmware/efi/efivars", os.W_OK),
+            "EFI variables unavailable",
+        )
+
+    if "home" in devices:
+        needed += ["mkfs." + p["home_fs"]]
+    if "swap" in devices:
+        needed += ["mkswap"]
+    fs = p["fs"]
+    for cmd in needed + [
+        "sfdisk",
+        "mkfs.fat",
+        "mkfs." + fs,
+        "mount",
+        "umount",
+        "pacstrap",
+        "arch-chroot",
+        "genfstab",
+        "udevadm",
+        "pacman",
+        "blkid",
+    ]:
+        check(shutil.which(cmd), "Missing live tool " + cmd)
+    check(online(), "Cannot reach archlinux.org.")
+    with open(LOG, "a", encoding="utf8") as log:
+
+        def run(*args, data=None):
+            log.write("> " + " ".join(args) + "\n")
+            log.flush()
+            check(
+                sp.run(
+                    args, input=data, text=True, stdout=log, stderr=log, umask=0o022
+                ).returncode
+                == 0,
+                "Failed: " + " ".join(args) + " | See /run/arch-setup-install.log",
+            )
+
+        def ch(*args, **kw):
+            run("arch-chroot", "/mnt", *args, **kw)
+
+        def write(path, s, mode=0o644):
+            f = TARGET / path
+            missing = [d for d in f.parents if not d.exists()]
+            f.parent.mkdir(parents=True, exist_ok=True)
+            for d in missing:
+                d.chmod(0o755)
+            f.write_text(s + "\n")
             f.chmod(mode)
-        report(5,'Checking repository packages before writing to disk…')
-        run('pacman','-Sy','--noconfirm')
-        run('pacman','-Sp','--noconfirm','--',*packages)
+
+        report(5, "Checking repository packages before writing to disk…")
+        run("pacman", "-Sy", "--noconfirm")
+        run("pacman", "-Sp", "--noconfirm", "--", *packages)
         guard(p)
-        report(12,'Creating the EFI and root partitions…')
-        run('sfdisk','--lock=yes',disk,data='label: gpt\nsize=1GiB,type=U\ntype=L\n')
-        run('udevadm','settle')
-        for part in [esp,root]:
-            check(out('lsblk','-ndo','PKNAME',part)==Path(disk).name,'Partition identity check failed.')
-        run('mkfs.fat','-F','32',esp)
-        run('mkfs.'+fs,root)
-        run('mount',root,'/mnt')
+        report(12, "Creating the EFI and root partitions…")
+        flags = ["--lock=yes", "--wipe", "never", "--wipe-partitions", "never"]
+        if append:
+            old = table(disk)
+            check(free_tail(old)[1] == p["label"].split()[3], "GPT changed")
+            flags.append("--append")
+        run("sfdisk", "--no-act", *flags, disk, data=script)
+        guard(p)
+        run("sfdisk", *flags, disk, data=script)
+        run("udevadm", "settle")
+        if append:
+            new = table(disk)
+            count = len(old["partitions"])
+            check(
+                new["id"] == old["id"]
+                and new["partitions"][:count] == old["partitions"],
+                "Original GPT changed. Formatting stopped.",
+            )
+            added = new["partitions"][count:]
+            check(
+                [x["node"] for x in added] == list(devices.values())
+                and added[0]["start"]
+                >= int(p["label"].split()[3].split("@")[1].split("#")[0]),
+                "Appended range mismatch",
+            )
+            check(
+                all(x["start"] >= added[0]["start"] for x in added),
+                "Unexpected partition bounds",
+            )
+        for part in devices.values():
+            check(
+                out("lsblk", "-ndo", "PKNAME", part) == Path(disk).name,
+                "Partition identity check failed.",
+            )
+        if bios:
+            run("mkfs.ext4", esp)
+        else:
+            run("mkfs.fat", "-F", "32", esp)
+        mounted = opened = False
         try:
-            (TARGET/'boot').mkdir(exist_ok=True)
-            run('mount','-o','umask=0077',esp,'/mnt/boot')
-            report(25,'Downloading and installing the selected packages…')
-            run('pacstrap','-K','/mnt',*packages)
-            report(74,'Setting locale, network and administrator account…')
-            write('etc/fstab',out('genfstab','-U','/mnt'))
-            write('etc/hostname',p['host'])
-            locale=p['locale']+'.UTF-8'
-            write('etc/locale.gen',locale+' UTF-8')
-            write('etc/locale.conf','LANG='+locale)
-            write('etc/vconsole.conf','KEYMAP='+p['keyboard'])
-            ch('locale-gen')
-            ch('ln','-sf','/usr/share/zoneinfo/'+p['zone'],'/etc/localtime')
-            ch('useradd','-m','-G','wheel','-s','/bin/bash',p['user'])
-            ch('chpasswd',data=p['user']+':'+p['password']+'\n')
-            ch('passwd','-l','root')
-            write('etc/sudoers.d/10-wheel','%wheel ALL=(ALL:ALL) ALL',0o440)
-            ch('visudo','-c')
-            ch('systemctl','enable','NetworkManager')
-            if dm: ch('systemctl','enable',dm)
-            if p['desktop']==3:
-                dest=TARGET/'home'/p['user']/'luma-engine'
-                shutil.copytree(SOURCE,dest,symlinks=True,ignore=shutil.ignore_patterns('.git','target','build*','*.log'))
-                ch('chown','-hR',p['user'],f"/home/{p['user']}/luma-engine")
-                write('etc/issue','LUMA: connect with nmtui, then run bash ~/luma-engine/scripts/install-arch.sh after login.')
-            report(90,'Building initramfs and installing systemd-boot…')
-            kernel=p['kernel']
-            ch('mkinitcpio','-P')
-            ch('bootctl','--esp-path=/boot','--no-variables','install')
-            uuid=out('blkid','-s','UUID','-o','value',root)
-            check(uuid,'Missing root UUID')
-            write('boot/loader/loader.conf','default arch.conf\ntimeout 3')
-            write('boot/loader/entries/arch.conf',f'title Arch Linux\nlinux /vmlinuz-{kernel}\ninitrd /initramfs-{kernel}.img\noptions root=UUID={uuid} rw')
-            for f in ['EFI/BOOT/BOOTX64.EFI','vmlinuz-'+kernel,'initramfs-'+kernel+'.img']:
-                check((TARGET/'boot'/f).is_file(),'Missing '+f)
-            run('sync')
+            if encrypted:
+                report(17, "Creating encrypted root…")
+                key = p["unlock"]
+                run(
+                    "cryptsetup",
+                    "luksFormat",
+                    "--batch-mode",
+                    "--type",
+                    "luks2",
+                    "--key-file",
+                    "-",
+                    root,
+                    data=key,
+                )
+                luks = out("cryptsetup", "luksUUID", root)
+                check(re.fullmatch(r"[a-fA-F0-9-]{36}", luks), "Invalid LUKS UUID")
+                run("cryptsetup", "open", "--key-file", "-", root, mapper, data=key)
+                opened = True
+                root = "/dev/mapper/" + mapper
+            report(20, "Formatting and mounting filesystems…")
+            run("mkfs." + fs, root)
+            run("mount", root, "/mnt")
+            mounted = True
+            (TARGET / "boot").mkdir(exist_ok=True)
+            (TARGET / "boot").chmod(0o755)
+            if bios:
+                run("mount", esp, "/mnt/boot")
+            else:
+                run("mount", "-o", "umask=0077", esp, "/mnt/boot")
+            if "home" in devices:
+                (TARGET / "home").mkdir(exist_ok=True)
+                (TARGET / "home").chmod(0o755)
+                run("mkfs." + p["home_fs"], devices["home"])
+                run("mount", devices["home"], "/mnt/home")
+            if "swap" in devices:
+                run("mkswap", devices["swap"])
+            report(25, "Downloading and installing the selected packages…")
+            run("pacstrap", "-K", "/mnt", *packages)
+            report(74, "Setting locale, network and administrator account…")
+            fstab = out("genfstab", "-U", "/mnt")
+            if "swap" in devices:
+                swap_id = out("blkid", "-s", "UUID", "-o", "value", devices["swap"])
+                check(swap_id, "Missing swap UUID")
+                fstab += "\nUUID=" + swap_id + " none swap defaults 0 0"
+            if p.get("swap") == "ZRAM":
+                write(
+                    "etc/systemd/zram-generator.conf",
+                    "[zram0]\nzram-size = min(ram / 2, 4096)",
+                )
+            write("etc/fstab", fstab)
+            write("etc/hostname", p["host"])
+            locale = p["locale"] + ".UTF-8"
+            write("etc/locale.gen", locale + " UTF-8")
+            write("etc/locale.conf", "LANG=" + locale)
+            write("etc/vconsole.conf", "KEYMAP=" + p["keyboard"])
+            ch("locale-gen")
+            ch("ln", "-sf", "/usr/share/zoneinfo/" + p["zone"], "/etc/localtime")
+            ch(
+                "useradd",
+                "-m",
+                "-G",
+                "wheel",
+                "-s",
+                "/usr/bin/" + p.get("shell", "bash"),
+                p["user"],
+            )
+            ch("chpasswd", data=p["user"] + ":" + p["password"] + "\n")
+            ch("passwd", "-l", "root")
+            write("etc/sudoers.d/10-wheel", "%wheel ALL=(ALL:ALL) ALL", 0o440)
+            ch("visudo", "-c")
+            ch("systemctl", "enable", "NetworkManager")
+            for name, (_, unit) in SERVICES.items():
+                if p.get(name):
+                    ch("systemctl", "enable", unit)
+            if p.get("firewall"):
+                cfg = TARGET / "etc/ufw/ufw.conf"
+                if p.get("ssh"):
+                    ch("ufw", "allow", "22/tcp")
+                write(
+                    "etc/ufw/ufw.conf",
+                    cfg.read_text().replace("ENABLED=no", "ENABLED=yes"),
+                )
+            if dm:
+                ch("systemctl", "enable", dm)
+            if p["desktop"] == 3:
+                dest = TARGET / "home" / p["user"] / "luma-engine"
+                shutil.copytree(
+                    SOURCE,
+                    dest,
+                    symlinks=True,
+                    ignore=shutil.ignore_patterns(".git", "target", "build*", "*.log"),
+                )
+                ch("chown", "-hR", p["user"], f"/home/{p['user']}/luma-engine")
+                write(
+                    "etc/issue",
+                    "LUMA: connect with nmtui, then run bash ~/luma-engine/scripts/install-arch.sh after login.",
+                )
+            report(90, "Building initramfs and installing " + loader + "…")
+            kernel = p["kernel"]
+            unlock = ""
+            if encrypted:
+                write(
+                    "etc/mkinitcpio.conf.d/90-arch-setup.conf",
+                    "HOOKS=(base systemd autodetect microcode modconf kms keyboard block sd-encrypt filesystems fsck)",
+                )
+                unlock = f"rd.luks.name={luks}={mapper} "
+            ch("mkinitcpio", "-P")
+            uuid = out("blkid", "-s", "UUID", "-o", "value", root)
+            check(uuid, "Missing root UUID")
+            files = ["vmlinuz-" + kernel, "initramfs-" + kernel + ".img"]
+            if loader == "systemd-boot":
+                ch("bootctl", "--esp-path=/boot", "--no-variables", "install")
+                write("boot/loader/loader.conf", "default arch.conf\ntimeout 3")
+                write(
+                    "boot/loader/entries/arch.conf",
+                    f"title Arch Linux\nlinux /vmlinuz-{kernel}\ninitrd /initramfs-{kernel}.img\noptions {unlock}root=UUID={uuid} rw",
+                )
+                files.append("EFI/BOOT/BOOTX64.EFI")
+            else:
+                if bios:
+                    ch("grub-install", "--target=i386-pc", disk)
+                else:
+                    ch(
+                        "grub-install",
+                        "--target=x86_64-efi",
+                        "--efi-directory=/boot",
+                        "--removable",
+                        "--no-nvram",
+                    )
+                    files.append("EFI/BOOT/BOOTX64.EFI")
+                if encrypted:
+                    with (TARGET / "etc/default/grub").open("a") as f:
+                        f.write('\nGRUB_CMDLINE_LINUX="' + unlock + '"\n')
+                ch("grub-mkconfig", "-o", "/boot/grub/grub.cfg")
+                files.append("grub/grub.cfg")
+            for f in files:
+                check((TARGET / "boot" / f).is_file(), "Missing " + f)
+            if append:
+                run(
+                    "efibootmgr",
+                    "--create-only",
+                    "--disk",
+                    disk,
+                    "--part",
+                    str(count + 1),
+                    "--label",
+                    "Arch Setup",
+                    "--loader",
+                    r"\EFI\BOOT\BOOTX64.EFI",
+                )
+            run("sync")
         finally:
-            run('umount','-R','/mnt')
-    report(100,'Installed. Exit, remove the ISO and reboot.'+(' Finish LUMA after signing in.' if p['desktop']==3 else ''))
+            if mounted:
+                run("umount", "-R", "/mnt")
+            if opened:
+                run("cryptsetup", "close", mapper)
+    report(
+        100,
+        (
+            "Installed. Use the firmware boot menu to select Arch Setup."
+            if append
+            else "Installed. Exit, remove the ISO and reboot."
+        )
+        + (" Finish LUMA after signing in." if p["desktop"] == 3 else ""),
+    )
+
+
 def main(mode):
-    if mode in ('scan','demo'):
-        live=mode=='scan'
-        print(json.dumps(dict(labels=list(disks()) if live else [DEMO],online=live and online(),luma=not live or (SOURCE/'scripts/install-arch.sh').is_file())))
+    if mode in ("scan", "demo"):
+        live = mode == "scan"
+        append = sys.argv[2:3] == ["append"]
+        labels = (
+            list(disks(append))
+            if live
+            else (
+                ["/dev/vda    64 GiB    GPT+2@67108864#0000000000000000    DEMO"]
+                if append
+                else [DEMO]
+            )
+        )
+        print(
+            json.dumps(
+                dict(
+                    labels=labels,
+                    sizes=[int(x.split()[1]) for x in labels],
+                    bios=live and not Path("/sys/firmware/efi").is_dir(),
+                    online=live and online(),
+                    luma=not live or (SOURCE / "scripts/install-arch.sh").is_file(),
+                )
+            )
+        )
         return
-    p=json.load(sys.stdin)
-    summary=plan(p)[0]
-    if mode=='review': print(summary)
-    elif mode=='simulate':
-        for i,s in [(10,'Checking choices'),(30,'Planning partitions'),(55,'Resolving selections'),(85,'Reviewing boot settings'),(100,'Preview finished. No changes were made.')]:
-            report(i,'Simulation   /   '+s);time.sleep(.45)
-    elif mode=='install': install(p)
-    else: raise ValueError('Unknown mode')
-if __name__=='__main__':
+    p = json.load(sys.stdin)
+    summary = plan(p)[0]
+    if mode == "review":
+        print(summary)
+    elif mode == "simulate":
+        for i, s in [
+            (10, "Checking choices"),
+            (30, "Planning partitions"),
+            (55, "Resolving selections"),
+            (85, "Reviewing boot settings"),
+            (100, "Preview finished. No changes were made."),
+        ]:
+            report(i, "Simulation   /   " + s)
+            time.sleep(0.45)
+    elif mode == "install":
+        install(p)
+    else:
+        raise ValueError("Unknown mode")
+
+
+if __name__ == "__main__":
     os.umask(0o077)
-    try: main(sys.argv[1])
+    try:
+        main(sys.argv[1])
     except Exception as e:
-        if sys.argv[1]=='scan': print(json.dumps(dict(error=str(e))))
-        elif sys.argv[1]=='review': print(str(e))
-        else: report(-1,str(e))
+        if sys.argv[1] == "scan":
+            print(json.dumps(dict(error=str(e))))
+        elif sys.argv[1] == "review":
+            print(str(e))
+        else:
+            report(-1, str(e))
         sys.exit(1)

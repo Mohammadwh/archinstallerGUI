@@ -21,20 +21,26 @@ curl -fL https://raw.githubusercontent.com/Mohammadwh/archinstallerGUI/main/setu
 ## Test an installation
 
 > [!WARNING]
-> This experimental build has not been tested end to end on Arch Live. Use a disposable x86_64 VM with UEFI, Secure Boot off, 4 GiB RAM and an empty 64 GiB virtual disk. **Installation erases the entire selected disk.** Keep physical disks and valuable data disconnected.
+> This experimental build has not been tested end to end on Arch Live. Use a disposable x86_64 VM with UEFI or BIOS, Secure Boot off, 4 GiB RAM and an empty 64 GiB virtual disk. **Blank disk mode replaces the selected disk layout.** Keep physical disks and valuable data disconnected.
 
 Exit Preview. In the same live session, verify the downloaded file and open installation mode.
 
 ```bash
-echo '23a0416533bd7d71f9ca86c4066c8d8414038e65b889b080576aad9b700d817b  /run/a' | sha256sum -c - && bash /run/a --install
+echo 'c75c5e6363f88f26b4a824eb80d7f463994ca89925e63d1bf2ac967e1fb55c54  /run/a' | sha256sum -c - && bash /run/a --install
 ```
 
-Review the disk path carefully. Installation starts only after you type the path and select **Erase & install**.
+In **Blank disk**, confirm the full path and select **Erase & install**. In **Free space**, type `ADD` followed by a space and the disk path, then select **Add & install**. Both modes write to the partition table. There is no rollback.
+
+![Disk layout with separate home and swap](storage.png)
 
 ## What you can install
 
 - **Desktop** — KDE Plasma, GNOME, Hyprland or a console-only system. LUMA requires a separate source tree and a build after first login.
-- **Storage** — Automatic GPT partitioning, systemd-boot and an ext4, Btrfs or XFS root filesystem. Dual boot, manual partitioning and encryption are unsupported.
+- **Storage** — Use ext4, Btrfs or XFS. Set a root size and allocate the rest to /home, or encrypt root with LUKS2 and a separate passphrase. Boot stays unencrypted. Use ZRAM or no swap with encryption.
+- **Boot** — Auto picks GRUB on BIOS and systemd-boot on UEFI. GRUB is also available on UEFI.
+- **Free space** — Experimental. On UEFI, append to at least 32 GiB of trailing unallocated space on an idle, sequential GPT disk. Adds a separate ESP and firmware entry. No resizing, arbitrary partition editing or automatic Windows menu integration. Use only a disposable VM.
+- **Input** — The launcher checks the XKB keymap before the UI opens. Look for `Keyboard map ready (evdev / us)`.
+- **Options** — Choose a shell, graphics packages, software profile, Bluetooth, SSH, firewall and VMware tools. NVIDIA open requires compatible hardware.
 - **Software** — Choose a browser, select apps or enter package names from the official Arch repositories.
 
 <details>
