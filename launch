@@ -2,7 +2,11 @@
 set -Eeuo pipefail
 umask 077
 [[ $EUID == 0 && -d /run/archiso && $(uname -m) == x86_64 ]] || { echo 'Boot an official Arch x86_64 live ISO first.'; exit 1; }
-case ${1:---preview} in --preview|--install) mode=${1:---preview};; *) echo 'Use --preview or --install'; exit 2;; esac
+case "$#:${1-}" in
+    0:|1:--install) mode=--install ;;
+    1:--preview) mode=--preview ;;
+    *) echo 'Usage: bash setup.run [--install | --preview]' >&2; exit 2 ;;
+esac
 source_dir=$(dirname "$(realpath "$0")")
 work=$(mktemp -d /run/archsetup.XXXXXX)
 mount -t tmpfs -o size=512M,nodev,nosuid,mode=700 tmpfs "$work" || { rmdir "$work"; exit 1; }

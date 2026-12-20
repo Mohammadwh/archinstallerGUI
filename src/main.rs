@@ -273,7 +273,16 @@ impl slint::platform::Platform for Head {
 }
 fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<_> = std::env::args().collect();
-    let shot = args.get(1).map(String::as_str) == Some("--render");
+    let (live, shot) = match args.get(1).map(String::as_str) {
+        None => (true, false),
+        Some("--install") if args.len() == 2 => (true, false),
+        Some("--preview") if args.len() == 2 => (false, false),
+        Some("--render") if args.len() >= 4 => (false, true),
+        _ => {
+            eprintln!("Usage: arch-setup [--install | --preview | --render WIDTH HEIGHT]");
+            std::process::exit(2);
+        }
+    };
     let mut win = None;
     if shot {
         use slint::platform::software_renderer::*;
@@ -282,7 +291,7 @@ fn main() -> Result<(), slint::PlatformError> {
         win = Some(w);
     }
     let u = Setup::new()?;
-    u.set_live(!shot && args.get(1).map(String::as_str) == Some("--install"));
+    u.set_live(live);
     let mut zones = vec!["UTC".to_string(), "Asia/Tehran".to_string()];
     if let Ok(t) = std::fs::read_to_string("/usr/share/zoneinfo/zone.tab") {
         let mut v: Vec<_> = t
