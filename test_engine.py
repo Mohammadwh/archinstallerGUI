@@ -141,6 +141,26 @@ class Tests(unittest.TestCase):
         ]:
             self.assertFalse(e.eligible(d | kw))
 
+    def test_minimum_capacity(self):
+        limit = 10 * 1024**3
+        disk = dict(path="/dev/vda", type="disk", mountpoints=[None])
+        self.assertTrue(e.eligible(dict(disk, size=limit)))
+        self.assertFalse(e.eligible(dict(disk, size=limit - 1)))
+        for swap in ("None", "ZRAM"):
+            e.plan(config(label=e.DEMO.replace("64", "10"), swap=swap))
+        with self.assertRaises(ValueError):
+            e.plan(config(label=e.DEMO.replace("64", "9")))
+        for sector in (512, 4096):
+            unit = 1048576 // sector
+            t = dict(label="gpt", device="/dev/sda", unit="sectors",
+                     sectorsize=sector, firstlba=unit,
+                     partitions=[dict(node="/dev/sda1", start=unit, size=unit)],
+                     lastlba=2 * unit + limit // sector - 1)
+            self.assertEqual(e.free_tail(t)[0], 10)
+            t["lastlba"] -= 1
+            with self.assertRaises(ValueError):
+                e.free_tail(t)
+
     def test_guard(self):
         with patch.object(e.os, "geteuid", return_value=1000), patch.object(
             e.sp, "run"
@@ -239,7 +259,7 @@ class Tests(unittest.TestCase):
             dict(bios=True, loader="systemd-boot"),
             dict(swap="10"),
             dict(alongside=True),
-            dict(split=True, root_size="60", home_fs="ext4"),
+            dict(split=True, root_size="62", home_fs="ext4"),
             dict(split=True, root_size="4", home_fs="xfs"),
             dict(split=True, root_size="30", home_fs="/etc"),
         ]:
@@ -288,7 +308,8 @@ class Tests(unittest.TestCase):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 name = str(pathlib.Path(tmp) / "test.img")
                 with open(name, "wb") as f:
-                    f.truncate(80 * 1024**3)
+                    capacity = 80 if mode in ("home", "alongside") else 10
+                    f.truncate(capacity * 1024**3)
                 args = [
                     "sfdisk",
                     "--lock=yes",
@@ -297,7 +318,7 @@ class Tests(unittest.TestCase):
                     "--wipe-partitions",
                     "never",
                 ]
-                extra = {}
+                extra = dict(label=e.DEMO.replace("64", str(capacity)))
 
                 def write(cmd, script):
                     subprocess.run(

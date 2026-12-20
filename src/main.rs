@@ -183,18 +183,18 @@ fn advance(u: &Setup) -> Result<(), String> {
             return Err("Choose ZRAM or None for encrypted root.".into());
         }
         let available = cap - 2 - swap;
-        if available < 24 {
-            return Err("Leave at least 24 GiB for root. Reduce swap.".into());
+        if available < 8 {
+            return Err("Need 10 GiB for installation. Reduce disk swap.".into());
         }
         if u.get_split_home() {
             let size = u.get_root_size().parse::<i32>().unwrap_or(0);
-            if available < 28 {
+            if available < 9 {
                 return Err("Reduce swap or use Automatic.".into());
             }
-            if size < 24 || size > available - 4 {
+            if size < 8 || size > available - 1 {
                 return Err(format!(
-                    "Root size must be 24–{} GiB, leaving room for /home.",
-                    available - 4
+                    "Root size must be 8–{} GiB, leaving room for /home.",
+                    available - 1
                 ));
             }
         }

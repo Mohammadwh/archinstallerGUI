@@ -163,7 +163,7 @@ export component Setup inherits Window {
                     Action {title: "Refresh"; tapped => {root.refresh();}} }
                 ScrollView { min-height: 50px; max-height: min(154px,root.height * 0.18); preferred-height: min(154px,max(52px,root.height - 610px)); vertical-stretch: 1; VerticalLayout {spacing: 6px; alignment: start;
                     for item[i] in root.disks: Action {title: root.disk-title(item); primary: root.disk == i; tapped => {root.disk=i; root.confirm="";} }
-                    if root.disks.length == 0: Label {text: root.alongside ? "Need 32 GiB of trailing free space on an idle GPT disk." : "Attach an empty 32+ GiB disk and refresh.";}
+                    if root.disks.length == 0: Label {text: root.alongside ? "Need 10 GiB of trailing free space on an idle GPT disk." : "Attach an empty 10+ GiB disk and refresh.";}
                 } }
                 HorizontalLayout {height: 63px; spacing: 10px;
                     VerticalLayout {Label {text: "Bootloader";} ComboBox {model: ["Auto","systemd-boot","GRUB"]; current-value <=> root.loader;} }

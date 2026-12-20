@@ -3,6 +3,8 @@
 import json, os, re, shutil, subprocess as sp, sys, time
 from pathlib import Path
 
+MIN_INSTALL_GIB = 10
+MIN_ROOT_GIB = MIN_INSTALL_GIB - 2  # Boot and partition alignment allowance.
 LOG = "/run/arch-setup-install.log"
 TARGET = Path("/mnt")
 SOURCE = Path(os.environ.get("LUMA_SOURCE", "/run/luma-engine"))
@@ -59,7 +61,7 @@ def eligible(d):
         and not any(d.get(k) for k in ("rm", "ro", "fstype", "pttype", "children"))
         and d.get("tran") != "usb"
         and not any(d["mountpoints"])
-        and d["size"] >= 32 * 1024**3
+        and d["size"] >= MIN_INSTALL_GIB * 1024**3
     )
 
 
@@ -94,7 +96,7 @@ def free_tail(t):
     align = 1048576 // sector
     start = ((end + align - 1) // align) * align
     cap = (t["lastlba"] + 1 - start) * sector // (1024**3)
-    check(cap >= 32, "Need at least 32 GiB of trailing unallocated space")
+    check(cap >= MIN_INSTALL_GIB, "Need at least 10 GiB of trailing unallocated space")
     import hashlib
 
     tag = hashlib.sha256(json.dumps(t, sort_keys=True).encode()).hexdigest()[:16]
@@ -156,7 +158,7 @@ def layout(p):
         "Missing disk capacity",
     )
     cap = int(tokens[1])
-    check(cap >= 32, "Use a disk of at least 32 GiB")
+    check(cap >= MIN_INSTALL_GIB, "Use a disk of at least 10 GiB")
     bios = p.get("bios", False)
     loader = p.get("loader", "Auto")
     if loader == "Auto":
@@ -180,7 +182,7 @@ def layout(p):
             "Use 12–256 printable ASCII characters for the disk passphrase.",
         )
     room = cap - 2 - sw
-    check(room >= 24, "Not enough space for root")
+    check(room >= MIN_ROOT_GIB, "Not enough space for root")
     if split:
         check(
             re.fullmatch(r"[0-9]{1,7}", str(p.get("root_size", ""))),
@@ -188,7 +190,7 @@ def layout(p):
         )
         size = int(p["root_size"])
         check(
-            24 <= size <= room - 4, "Leave at least 24 GiB for root and 4 GiB for home"
+            MIN_ROOT_GIB <= size <= room - 1, "Leave at least 8 GiB for root and 1 GiB for home"
         )
         check(p.get("home_fs") in ("ext4", "btrfs", "xfs"), "Invalid home filesystem")
     parts = []

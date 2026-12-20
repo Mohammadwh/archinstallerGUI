@@ -23,13 +23,23 @@ For a simulation only, append `--preview` to the launch command. If you already 
 ## Verify the download and confirm the disk
 
 > [!WARNING]
-> This experimental build has not been tested end to end on Arch Live. Use a disposable x86_64 VM with UEFI or BIOS, Secure Boot off, 4 GiB RAM and an empty 64 GiB virtual disk. **Blank disk mode replaces the selected disk layout.** Keep physical disks and valuable data disconnected.
+> This experimental build has not been tested end to end on Arch Live. Use a disposable x86_64 VM with UEFI or BIOS, Secure Boot off, 4 GiB RAM and an empty virtual disk (10 GiB minimum, 64 GiB recommended for testing). **Blank disk mode replaces the selected disk layout.** Keep physical disks and valuable data disconnected.
 
 To verify before launching, run only the download part of the command above (up to `&&`), then run the following line. The explicit `--install` flag remains optional.
 
 ```bash
-echo '0f33b3ea1202bc01ae2a02d33862be4496cdffef4d19db28ba9faf1ff1b442f4  /run/a' | sha256sum -c - && bash /run/a --install
+echo '122caf991c13ae54fdf22f284745b239822d9b85302bb5fc207bd92544ea150b  /run/a' | sha256sum -c - && bash /run/a --install
 ```
+
+## Testing the 10 GiB minimum
+
+The installer accepts exactly **10 GiB (10,737,418,240 bytes)**. A disk advertised as 10 GB in decimal units is smaller. There is no installer-defined maximum disk size.
+
+1. For a boundary test, attach an empty 10 GiB virtual disk. Choose **Blank disk → Automatic** and set **Swap** to **None** or **ZRAM**.
+2. Select **Console** and skip optional apps for the smallest test. Larger package sets, a separate home partition or disk swap may need more space.
+3. Review the target and layout before confirming. A disk below 10 GiB should be absent from the list.
+
+In **Free space** mode, only contiguous unallocated space at the end of the disk counts after alignment. Free space inside a filesystem does not count.
 
 In **Blank disk**, confirm the full path and select **Erase & install**. In **Free space**, type `ADD` followed by a space and the disk path, then select **Add & install**. Both modes write to the partition table. There is no rollback.
 
@@ -40,7 +50,7 @@ In **Blank disk**, confirm the full path and select **Erase & install**. In **Fr
 - **Desktop** — KDE Plasma, GNOME, Hyprland or a console-only system. LUMA requires a separate source tree and a build after first login.
 - **Storage** — Use ext4, Btrfs or XFS. Set a root size and allocate the rest to /home, or encrypt root with LUKS2 and a separate passphrase. Boot stays unencrypted. Use ZRAM or no swap with encryption.
 - **Boot** — Auto picks GRUB on BIOS and systemd-boot on UEFI. GRUB is also available on UEFI.
-- **Free space** — Experimental. On UEFI, append to at least 32 GiB of trailing unallocated space on an idle, sequential GPT disk. Adds a separate ESP and firmware entry. No resizing, arbitrary partition editing or automatic Windows menu integration. Use only a disposable VM.
+- **Free space** — Experimental. On UEFI, append to at least 10 GiB of trailing unallocated space on an idle, sequential GPT disk. Adds a separate ESP and firmware entry. No resizing, arbitrary partition editing or automatic Windows menu integration. Use only a disposable VM.
 - **Input** — The launcher checks the XKB keymap before the UI opens. Look for `Keyboard map ready (evdev / us)`.
 - **Options** — Choose a shell, graphics packages, software profile, Bluetooth, SSH, firewall and VMware tools. NVIDIA open requires compatible hardware.
 - **Browsers** — Firefox, Chromium, Vivaldi, Falkon, Zen and Helium. Zen and Helium use the upstream x86_64 AppImage. Installation checks the size and SHA256 against GitHub release metadata before partitioning. They appear in the application menu and are not updated by pacman. Preview skips browser downloads.
