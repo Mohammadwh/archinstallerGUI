@@ -19,6 +19,7 @@ component Panel inherits Rectangle {
 }
 component Card inherits Panel {
     in property <image> picture;
+    in property <bool> preserve-ratio: false;
     in property <string> title;
     in property <bool> chosen;
     callback tapped;
@@ -28,7 +29,7 @@ component Card inherits Panel {
     Rectangle {
         x: 3px; y: 3px; width: parent.width - 6px; height: parent.height - 47px;
         clip: true; border-radius: 8px;
-        Image { source: root.picture; image-fit: fill; }
+        Image { width: 100%; height: 100%; source: root.picture; image-fit: root.preserve-ratio ? contain : fill; }
     }
     Text { x: 18px; y: parent.height - 44px; height: 44px; text: root.title; color: white; font-weight: 700; font-size: 18px; }
     Rectangle { x: parent.width - 38px; y: parent.height - 32px; width: 19px; height: 19px; border-radius: 10px; border-width: 2px; border-color: root.chosen ? #48c9ff : #a7b2c0;
@@ -101,9 +102,9 @@ export component Setup inherits Window {
                 spacing: 14px; alignment: center;
                 Rectangle {height: min(120px,max(0px,root.height - 635px)); clip: true;
                     HorizontalLayout {spacing: 8px;
-                        for photo in [@image-url("assets/kde.png"),@image-url("assets/gnome.png"),@image-url("assets/hypr.png"),@image-url("assets/luma.png")]: Rectangle {
-                           border-radius: 10px; clip: true;
-                           Image {source: photo; image-fit: cover;}
+                        for photo[index] in [@image-url("assets/kde.png"),@image-url("assets/gnome.png"),@image-url("assets/hypr.png"),@image-url("assets/luma.png")]: Rectangle {
+                           horizontal-stretch: 1; preferred-width: 1px; border-radius: 10px; clip: true;
+                           Image {width: 100%; height: 100%; source: photo; image-fit: index == 3 ? contain : cover;}
                         }
                     }
                 }
@@ -142,7 +143,7 @@ export component Setup inherits Window {
                 }
                 HorizontalLayout {spacing: 16px;
                     Card {picture: @image-url("assets/hypr.png"); title: "Hyprland"; chosen: root.desktop == 2; tapped => {root.desktop=2;} }
-                    Card {picture: @image-url("assets/luma.png"); title: !root.live ? "LUMA" : root.luma ? "LUMA  ·  first login" : "LUMA  ·  needs source"; chosen: root.desktop == 3; tapped => {root.desktop=3;} }
+                    Card {preserve-ratio: true; picture: @image-url("assets/luma.png"); title: !root.live ? "LUMA" : root.luma ? "LUMA  ·  first login" : "LUMA  ·  needs source"; chosen: root.desktop == 3; tapped => {root.desktop=3;} }
                 }
                 Action { title: "No desktop (CLI only)"; primary: root.desktop == 4; tapped => {root.desktop=4;} }
             }

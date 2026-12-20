@@ -26,7 +26,7 @@ curl -fL https://raw.githubusercontent.com/Mohammadwh/archinstallerGUI/main/setu
 Exit Preview. In the same live session, verify the downloaded file and open installation mode.
 
 ```bash
-echo '18f313945a112254cf3aab003200f9ca3830c521d741339276e83b0f64e5733d  /run/a' | sha256sum -c - && bash /run/a --install
+echo '51d0196ebcb5fa628e5be135d258cb53c93b78217f65e6d64f612255f7d2a340  /run/a' | sha256sum -c - && bash /run/a --install
 ```
 
 Review the disk path carefully. Installation starts only after you type the path and select **Erase & install**.
