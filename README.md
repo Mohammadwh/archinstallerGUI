@@ -28,7 +28,7 @@ For a simulation only, append `--preview` to the launch command. If you already 
 To verify before launching, run only the download part of the command above (up to `&&`), then run the following line. The explicit `--install` flag remains optional.
 
 ```bash
-echo '122caf991c13ae54fdf22f284745b239822d9b85302bb5fc207bd92544ea150b  /run/a' | sha256sum -c - && bash /run/a --install
+echo '304f916eb724eb168c51dc4cfc9fde306cb782105de3a6ef9009d9631eb1a6d8  /run/a' | sha256sum -c - && bash /run/a --install
 ```
 
 ## Testing the 10 GiB minimum
@@ -47,7 +47,7 @@ In **Blank disk**, confirm the full path and select **Erase & install**. In **Fr
 
 ## What you can install
 
-- **Desktop** — KDE Plasma, GNOME, Hyprland or a console-only system. LUMA requires a separate source tree and a build after first login.
+- **Desktop** — KDE Plasma, GNOME, Hyprland or a console-only system. Select LUMA to build and install it automatically.
 - **Storage** — Use ext4, Btrfs or XFS. Set a root size and allocate the rest to /home, or encrypt root with LUKS2 and a separate passphrase. Boot stays unencrypted. Use ZRAM or no swap with encryption.
 - **Boot** — Auto picks GRUB on BIOS and systemd-boot on UEFI. GRUB is also available on UEFI.
 - **Free space** — Experimental. On UEFI, append to at least 10 GiB of trailing unallocated space on an idle, sequential GPT disk. Adds a separate ESP and firmware entry. No resizing, arbitrary partition editing or automatic Windows menu integration. Use only a disposable VM.
@@ -55,6 +55,14 @@ In **Blank disk**, confirm the full path and select **Erase & install**. In **Fr
 - **Options** — Choose a shell, graphics packages, software profile, Bluetooth, SSH, firewall and VMware tools. NVIDIA open requires compatible hardware.
 - **Browsers** — Firefox, Chromium, Vivaldi, Falkon, Zen and Helium. Zen and Helium use the upstream x86_64 AppImage. Installation checks the size and SHA256 against GitHub release metadata before partitioning. They appear in the application menu and are not updated by pacman. Preview skips browser downloads.
 - **Software** — Choose a browser, select apps or enter package names from the official Arch repositories.
+
+## Install LUMA from GitHub
+
+Choose **LUMA** on the Desktop page. After confirmation, Arch Setup downloads the current [luma-engine main branch](https://github.com/Mohammadwh/luma-engine/tree/main) and checks its Arch package list before partitioning. Preview skips the download. No local checkout is required.
+
+Keep the VM online throughout installation. The installer builds the Qt desktop and Rust compositor as the new user, runs upstream tests, installs the Wayland session and enables SDDM. After reboot, select **Luma (Eclipse)** at sign-in.
+
+The 10 GiB minimum applies to disk selection. Use a larger test disk (64 GiB recommended) for LUMA dependencies and temporary build files. A build failure can occur after partitioning. Check `/run/arch-setup-install.log` on the live ISO before rebooting.
 
 <details>
 <summary>Build and test from source</summary>
@@ -64,7 +72,7 @@ On Arch, use Rust stable, Cargo, GCC, pkgconf, libinput, systemd-libs, libxkbcom
 ```bash
 ./build.sh
 python3 -m unittest -v
-./arch-setup --render 1280 800
+./arch-setup --render 1280 800 luma
 ./package.sh
 ```
 

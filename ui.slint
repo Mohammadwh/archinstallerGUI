@@ -64,7 +64,6 @@ export component Setup inherits Window {
     in-out property <int> percent;
     in-out property <bool> live;
     in-out property <bool> online;
-    in-out property <bool> luma;
     in-out property <[bool]> picks: [false,false,false,false,false,false,false,false,false,false,false,false];
     in-out property <bool> bios;
     in-out property <bool> split-home;
@@ -198,7 +197,7 @@ export component Setup inherits Window {
                 }
                 HorizontalLayout {spacing: 16px;
                     Card {picture: @image-url("assets/hypr.png"); title: "Hyprland"; chosen: root.desktop == 2; tapped => {root.desktop=2;} }
-                    Card {preserve-ratio: true; picture: @image-url("assets/luma.png"); title: !root.live ? "LUMA" : root.luma ? "LUMA  ·  first login" : "LUMA  ·  needs source"; chosen: root.desktop == 3; tapped => {root.desktop=3;} }
+                    Card {preserve-ratio: true; picture: @image-url("assets/luma.png"); title: "LUMA  ·  build from GitHub"; chosen: root.desktop == 3; tapped => {root.desktop=3;} }
                 }
                 Action { title: "No desktop (CLI only)"; primary: root.desktop == 4; tapped => {root.desktop=4;} }
             }

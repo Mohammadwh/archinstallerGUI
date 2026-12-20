@@ -7,7 +7,7 @@ MIN_INSTALL_GIB = 10
 MIN_ROOT_GIB = MIN_INSTALL_GIB - 2  # Boot and partition alignment allowance.
 LOG = "/run/arch-setup-install.log"
 TARGET = Path("/mnt")
-SOURCE = Path(os.environ.get("LUMA_SOURCE", "/run/luma-engine"))
+LUMA_URL = "https://codeload.github.com/Mohammadwh/luma-engine/tar.gz/refs/heads/main"
 DEMO = "/dev/vda    64 GiB    Virtual SSD    DEMO"
 DESKTOP = [
     ("KDE Plasma", "plasma-meta konsole dolphin sddm", "sddm"),
@@ -21,7 +21,7 @@ DESKTOP = [
         "hyprland kitty dolphin wofi waybar xdg-desktop-portal-hyprland sddm",
         "sddm",
     ),
-    ("LUMA (finish at first login)", "git", ""),
+    ("LUMA (build latest main from GitHub)", "git sddm", "sddm"),
     ("Console", "", ""),
 ]
 APPS = "git code docker vlc blender gimp krita libreoffice-fresh thunderbird obs-studio telegram-desktop flatpak".split()
@@ -190,7 +190,8 @@ def layout(p):
         )
         size = int(p["root_size"])
         check(
-            MIN_ROOT_GIB <= size <= room - 1, "Leave at least 8 GiB for root and 1 GiB for home"
+            MIN_ROOT_GIB <= size <= room - 1,
+            "Leave at least 8 GiB for root and 1 GiB for home",
         )
         check(p.get("home_fs") in ("ext4", "btrfs", "xfs"), "Invalid home filesystem")
     parts = []
@@ -538,8 +539,146 @@ def guard(p):
         and not any(TARGET.iterdir()),
         "/mnt must be empty and unmounted.",
     )
-    if p["desktop"] == 3:
-        check((SOURCE / "scripts/install-arch.sh").is_file(), "LUMA source missing.")
+
+
+def unpack_luma(archive, directory):
+    import tarfile
+
+    with tarfile.open(archive, "r:gz") as src:
+        revision = src.pax_headers.get("comment", "")
+        if re.fullmatch("[0-9a-f]{40}", revision):
+            report(4, "LUMA main at " + revision)
+        members = src.getmembers()
+        check(
+            members and sum(m.size for m in members) <= 512 * 1024**2,
+            "Invalid or oversized LUMA source archive",
+        )
+        for m in members:
+            check(
+                (m.isfile() or m.isdir())
+                and m.name.split("/")[0] == "luma-engine-main"
+                and ".." not in m.name.split("/")
+                and "\\" not in m.name,
+                "Unexpected LUMA archive entry",
+            )
+        src.extractall(directory, members=members, filter="data")
+    root = directory / "luma-engine-main"
+    for path in (
+        "scripts/arch-packages.txt",
+        "scripts/build-session.sh",
+        "scripts/install-session.sh",
+        "scripts/test-login-theme.py",
+        "scripts/install-file-portal.sh",
+        "scripts/install-gtk-layout.sh",
+        "desktop/luma.desktop",
+        "desktop/CMakeLists.txt",
+        "compositor/Cargo.lock",
+        "compositor/Cargo.toml",
+    ):
+        check((root / path).is_file(), "LUMA source missing " + path)
+    deps = (root / "scripts/arch-packages.txt").read_text().splitlines()
+    deps = [x.strip() for x in deps if x.strip() and not x.startswith("#")]
+    check(
+        deps and all(re.fullmatch(r"[a-z0-9][a-z0-9@+._-]*", x) for x in deps),
+        "Invalid LUMA package list",
+    )
+    return root, deps
+
+
+def fetch_luma(directory, run):
+    archive = directory / "luma.tar.gz"
+    run(
+        "curl",
+        "-fsSL",
+        "--proto",
+        "=https",
+        "--retry",
+        "3",
+        "--connect-timeout",
+        "20",
+        "--max-time",
+        "600",
+        "--max-filesize",
+        "134217728",
+        "-o",
+        str(archive),
+        LUMA_URL,
+    )
+    result = unpack_luma(archive, directory)
+    archive.unlink()
+    return result
+
+
+def install_luma(source, user, ch):
+    import tempfile
+
+    # Keep upstream installation scripts root-owned and build as the new user.
+    with tempfile.TemporaryDirectory(dir=TARGET / "var/tmp", prefix="luma-") as tmp:
+        folder = Path(tmp)
+        folder.chmod(0o755)
+        base = "/var/tmp/" + folder.name
+        shutil.copytree(source, folder / "src")
+        for d in (folder / "src").rglob("*"):
+            if d.is_dir():
+                d.chmod(0o755)
+        (folder / "src").chmod(0o755)
+        work = base + "/work"
+        ch("install", "-d", "-m", "700", "-o", user, work)
+        report(78, "Compiling LUMA Desktop and compositor, running tests…")
+        ch(
+            "runuser",
+            "-u",
+            user,
+            "--",
+            "env",
+            "-i",
+            "PATH=/usr/bin",
+            "HOME=" + work,
+            "USER=" + user,
+            "LOGNAME=" + user,
+            "LANG=C.UTF-8",
+            "XDG_RUNTIME_DIR=" + work + "/runtime",
+            "LUMA_BUILD_DIR=" + work + "/build",
+            "LUMA_JOBS=2",
+            "bash",
+            "-euc",
+            """
+cd "$1/src"
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+python scripts/test-login-theme.py
+bash scripts/build-session.sh
+for app in luma-desktop luma-compositor luma-file-chooser luma-cast.so; do
+    libs=$(ldd "$LUMA_BUILD_DIR/stage/bin/$app")
+    if grep -q 'not found' <<< "$libs"; then echo "$libs"; exit 1; fi
+done
+""",
+            "luma-build",
+            base,
+        )
+        report(86, "Installing LUMA Wayland session and configuring SDDM…")
+        ch(
+            "env",
+            "-i",
+            "PATH=/usr/bin",
+            "HOME=/root",
+            "bash",
+            base + "/src/scripts/install-session.sh",
+            work + "/build/stage",
+        )
+        entry = (source / "desktop/luma.desktop").read_bytes()
+        check(
+            any(
+                f.read_bytes() == entry
+                for f in (TARGET / "usr/share/wayland-sessions").glob("*.desktop")
+            ),
+            "LUMA session entry missing",
+        )
+        exe = re.search(rb"(?m)^TryExec=(/usr/local/lib/[^\r\n]+)", entry)
+        check(
+            exe and os.access(TARGET / exe[1].decode().lstrip("/"), os.X_OK),
+            "LUMA compositor missing",
+        )
+        ch("systemctl", "set-default", "graphical.target")
 
 
 def install(p):
@@ -604,7 +743,12 @@ def install(p):
                     args, input=data, text=True, stdout=log, stderr=log, umask=0o022
                 ).returncode
                 == 0,
-                "Failed: " + " ".join(args) + " | See /run/arch-setup-install.log",
+                (
+                    "LUMA build failed"
+                    if "luma-build" in args
+                    else "Failed: " + " ".join(args)
+                )
+                + " | See /run/arch-setup-install.log",
             )
 
         def ch(*args, **kw):
@@ -619,6 +763,10 @@ def install(p):
             f.write_text(s + "\n")
             f.chmod(mode)
 
+        if p["desktop"] == 3:
+            report(4, "Downloading latest LUMA main from GitHub before disk changes…")
+            luma_source, deps = fetch_luma(Path(tmp), run)
+            packages = list(dict.fromkeys(packages + deps))
         report(5, "Checking repository packages before writing to disk…")
         run("pacman", "-Sy", "--noconfirm")
         run("pacman", "-Sp", "--noconfirm", "--", *packages)
@@ -748,21 +896,10 @@ def install(p):
                     "etc/ufw/ufw.conf",
                     cfg.read_text().replace("ENABLED=no", "ENABLED=yes"),
                 )
+            if p["desktop"] == 3:
+                install_luma(luma_source, p["user"], ch)
             if dm:
                 ch("systemctl", "enable", dm)
-            if p["desktop"] == 3:
-                dest = TARGET / "home" / p["user"] / "luma-engine"
-                shutil.copytree(
-                    SOURCE,
-                    dest,
-                    symlinks=True,
-                    ignore=shutil.ignore_patterns(".git", "target", "build*", "*.log"),
-                )
-                ch("chown", "-hR", p["user"], f"/home/{p['user']}/luma-engine")
-                write(
-                    "etc/issue",
-                    "LUMA: connect with nmtui, then run bash ~/luma-engine/scripts/install-arch.sh after login.",
-                )
             report(90, "Building initramfs and installing " + loader + "…")
             kernel = p["kernel"]
             unlock = ""
@@ -829,7 +966,7 @@ def install(p):
             if append
             else "Installed. Exit, remove the ISO and reboot."
         )
-        + (" Finish LUMA after signing in." if p["desktop"] == 3 else ""),
+        + (" Select Luma (Eclipse) at sign-in." if p["desktop"] == 3 else ""),
     )
 
 
@@ -853,7 +990,6 @@ def main(mode):
                     sizes=[int(x.split()[1]) for x in labels],
                     bios=live and not Path("/sys/firmware/efi").is_dir(),
                     online=live and online(),
-                    luma=not live or (SOURCE / "scripts/install-arch.sh").is_file(),
                 )
             )
         )

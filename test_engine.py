@@ -102,7 +102,7 @@ class Tests(unittest.TestCase):
                     )
                     self.assertTrue({"btop", "firefox", kernel} <= set(pkgs))
                     self.assertNotIn("dummy-pass", summary)
-                    self.assertEqual(dm, ["sddm", "gdm", "sddm", "", ""][desktop])
+                    self.assertEqual(dm, ["sddm", "gdm", "sddm", "sddm", ""][desktop])
 
     def test_minimal(self):
         _, pkgs, _ = e.plan(config(desktop=4, browser="None", extra=""))
@@ -152,10 +152,15 @@ class Tests(unittest.TestCase):
             e.plan(config(label=e.DEMO.replace("64", "9")))
         for sector in (512, 4096):
             unit = 1048576 // sector
-            t = dict(label="gpt", device="/dev/sda", unit="sectors",
-                     sectorsize=sector, firstlba=unit,
-                     partitions=[dict(node="/dev/sda1", start=unit, size=unit)],
-                     lastlba=2 * unit + limit // sector - 1)
+            t = dict(
+                label="gpt",
+                device="/dev/sda",
+                unit="sectors",
+                sectorsize=sector,
+                firstlba=unit,
+                partitions=[dict(node="/dev/sda1", start=unit, size=unit)],
+                lastlba=2 * unit + limit // sector - 1,
+            )
             self.assertEqual(e.free_tail(t)[0], 10)
             t["lastlba"] -= 1
             with self.assertRaises(ValueError):
@@ -178,7 +183,97 @@ class Tests(unittest.TestCase):
         self.assertIn("100|", output)
         self.assertNotIn("dummy-pass", output)
 
-    def test_mock_install(self):
+    def test_luma_plan_offline(self):
+        with patch.object(e, "fetch_luma") as fetch:
+            summary, packages, dm = e.plan(config(desktop=3))
+            self.assertIn("GitHub", summary)
+            self.assertIn("sddm", packages)
+            self.assertEqual(dm, "sddm")
+            fetch.assert_not_called()
+
+    def test_luma_download_failure_before_partitioning(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            e, "guard"
+        ), patch.object(e, "online", return_value=True), patch.object(
+            e.shutil, "which", return_value=True
+        ), patch.object(
+            e, "LOG", tmp + "/log"
+        ), patch.object(
+            e, "report"
+        ), patch.object(
+            e.sp, "run"
+        ) as run:
+            run.return_value.returncode = 22
+            with self.assertRaisesRegex(ValueError, "curl"):
+                e.install(config(desktop=3))
+            run.assert_called_once()
+            self.assertIn(e.LUMA_URL, run.call_args.args[0])
+
+    def test_luma_archive_rejects_traversal(self):
+        import tarfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = pathlib.Path(tmp)
+            archive = directory / "test.tar.gz"
+            with tarfile.open(archive, "w:gz") as src:
+                src.addfile(tarfile.TarInfo("luma-engine-main/../escape"))
+            with self.assertRaisesRegex(ValueError, "archive entry"):
+                e.unpack_luma(archive, directory)
+            self.assertFalse((directory / "escape").exists())
+
+    def test_luma_install_session(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            e, "TARGET", pathlib.Path(tmp)
+        ), patch.object(e, "report"):
+            src = e.TARGET / "source"
+            (src / "desktop").mkdir(parents=True)
+            (e.TARGET / "var/tmp").mkdir(parents=True)
+            entry = src / "desktop/luma.desktop"
+            command = "usr/local/lib/luma-test/bin/luma-compositor"
+            entry.write_text("TryExec=/" + command + "\n")
+            calls = []
+
+            def ch(*args):
+                calls.append(args)
+                if args[0] == "runuser":
+                    self.assertEqual(args[2], "alex")
+                    script = args[args.index("-euc") + 1]
+                    self.assertIn("bash scripts/build-session.sh", script)
+                    subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+                if args[0] == "env":
+                    self.assertTrue(args[-2].endswith("/scripts/install-session.sh"))
+                    dest = e.TARGET / "usr/share/wayland-sessions/luma.desktop"
+                    dest.parent.mkdir(parents=True)
+                    dest.write_bytes(entry.read_bytes())
+                    app = e.TARGET / command
+                    app.parent.mkdir(parents=True)
+                    app.touch(mode=0o755)
+
+            e.install_luma(src, "alex", ch)
+            self.assertEqual(
+                [x[0] for x in calls], ["install", "runuser", "env", "systemctl"]
+            )
+            self.assertFalse(list((e.TARGET / "var/tmp").iterdir()))
+            with self.assertRaisesRegex(RuntimeError, "compile"):
+                e.install_luma(
+                    src,
+                    "alex",
+                    lambda *a: (
+                        (_ for _ in ()).throw(RuntimeError("compile"))
+                        if a[0] == "runuser"
+                        else None
+                    ),
+                )
+            self.assertFalse(list((e.TARGET / "var/tmp").iterdir()))
+
+    def test_mock_luma_install(self):
+        with patch.object(
+            e, "fetch_luma", return_value=("src", ["cmake", "rust", "sddm"])
+        ), patch.object(e, "install_luma") as build:
+            self.test_mock_install(3)
+            build.assert_called_once()
+
+    def test_mock_install(self, desktop=0):
         with tempfile.TemporaryDirectory() as tmp, patch.object(
             e, "guard"
         ) as guard, patch.object(e, "online", return_value=True), patch.object(
@@ -208,7 +303,16 @@ class Tests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0)
 
             run.side_effect = fake
-            e.install(config())
+            e.install(config(desktop=desktop))
+            if desktop == 3:
+                calls = [c.args[0] for c in run.call_args_list]
+                for cmd in ("pacstrap", "pacman"):
+                    packages = next(a for a in calls if a[0] == cmd and "cmake" in a)
+                    self.assertIn("rust", packages)
+                    self.assertEqual(packages.count("sddm"), 1)
+                self.assertIn(
+                    ("arch-chroot", "/mnt", "systemctl", "enable", "sddm"), calls
+                )
             self.assertEqual(guard.call_count, 3)
             self.assertTrue((e.TARGET / "boot/loader/entries/arch.conf").exists())
             self.assertNotIn("dummy-pass", (e.TARGET / "log").read_text())

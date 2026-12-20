@@ -57,7 +57,6 @@ fn scan(u: &Setup) {
         }
         .into(),
     );
-    u.set_luma(v["luma"] == true);
     if let Some(s) = v["error"].as_str() {
         u.set_note(s.into());
     }
@@ -199,9 +198,6 @@ fn advance(u: &Setup) -> Result<(), String> {
             }
         }
         u.set_protect_tab(false);
-    }
-    if n == 3 && u.get_desktop() == 3 && !u.get_luma() {
-        return Err("LUMA needs a local source tree. See README for LUMA_SOURCE.".into());
     }
     if n == 5 {
         if u.get_pass().contains(':') {
@@ -351,6 +347,9 @@ fn main() -> Result<(), slint::PlatformError> {
             u.set_pass("sample12345".into());
         }
         u.set_repeat_pass(u.get_pass());
+        if args.iter().any(|a| a == "luma") {
+            u.set_desktop(3);
+        }
         if args.iter().any(|a| a == "append") {
             u.invoke_change_mode();
         }
